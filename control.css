@@ -1,0 +1,40 @@
+@font-face{font-family:Cairo;src:url(Cairo.ttf)}
+:root{--brand:#82138C;--brand-dark:#3B0263;--brand-darker:#1A0330;--brand-bright:#C108DF;--brand-light:#BE52F3;--gold:#ECC02C;--bg:#F7F2FC;--ink:#2A2340;--ink-soft:#6C6486;--line:#E7DAF6;--grad:linear-gradient(135deg,#3B0263 0%,#82138C 48%,#C108DF 100%);--goldgrad:linear-gradient(135deg,#ECC02C 0%,#D9A81B 100%)}
+*{box-sizing:border-box}
+body{margin:0;font-family:Cairo,system-ui,sans-serif;background:radial-gradient(900px 520px at 100% 0%,#F1E2FC 0%,rgba(247,242,252,0) 70%),var(--bg);background-attachment:fixed;color:var(--ink);direction:rtl}
+#app{max-width:900px;margin:0 auto;padding:12px}
+h1{font-size:20px;color:var(--brand-dark);margin:8px 0}
+h2{font-size:16px;margin:14px 0 6px;color:var(--brand-dark)}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;box-shadow:0 6px 22px rgba(59,2,99,.08);padding:14px;margin:10px 0}
+.top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;background:var(--grad);border:0;border-radius:16px;padding:12px 16px;margin:10px 0;box-shadow:0 10px 26px rgba(59,2,99,.26)}
+.top h1{color:#fff;margin:0}
+.top .ghost{background:rgba(255,255,255,.18);color:#fff}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
+.tabs button{flex:1;min-width:90px;background:#F3E8FB;color:var(--brand);box-shadow:none}
+.tabs button.on{background:var(--grad);color:#fff;box-shadow:0 6px 16px rgba(130,19,140,.3)}
+button{font:inherit;font-weight:700;cursor:pointer;border:0;border-radius:10px;padding:10px 14px;background:var(--grad);color:#fff;box-shadow:0 4px 14px rgba(130,19,140,.24)}
+button:hover{filter:brightness(1.08)}
+button.ghost{background:#F3E8FB;color:var(--brand);box-shadow:none}
+button.red{background:#B3261E;box-shadow:0 4px 12px rgba(179,38,30,.22)}
+button.green{background:#1B6E3A;box-shadow:0 4px 12px rgba(27,110,58,.22)}
+button.sm{padding:6px 10px;font-size:13px}
+#go,#add,#save,#bgo,button.sm.save{background:var(--goldgrad);color:var(--brand-darker);box-shadow:0 4px 14px rgba(236,192,44,.38)}
+input,select,textarea{font:inherit;padding:10px;border:1px solid #DCC9EE;border-radius:10px;width:100%;background:#fff;color:var(--ink)}
+input:focus,select:focus,textarea:focus{outline:0;border-color:var(--brand-light);box-shadow:0 0 0 3px rgba(193,8,223,.14)}
+label{display:block;font-size:13px;font-weight:700;margin:8px 0 3px;color:var(--brand-dark)}
+.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0}
+.row>*{flex:1;min-width:110px}
+.row>button{flex:0 0 auto}
+.item{border:1px solid var(--line);border-radius:10px;padding:10px;margin:8px 0;background:#fff}
+.item.off{opacity:.55}
+.muted{color:var(--ink-soft);font-size:13px}
+.err{color:#B3261E;font-size:13px;min-height:18px}
+.badge{display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;font-weight:700;background:#F0E4FA;color:var(--brand-dark)}
+.badge.trial{background:#FDF0C4}.badge.active{background:#D8F5E5}.badge.expired{background:#F8DAD6}.badge.suspended{background:#E9E3F1}
+#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--brand-darker);color:#fff;padding:10px 16px;border-radius:20px;border:1px solid rgba(236,192,44,.55);box-shadow:0 8px 24px rgba(26,3,48,.35);display:none;z-index:9}
+img.cv{width:60px;height:80px;object-fit:cover;border-radius:6px;background:#EFE6F9}
+/* ألوان مكتوبة inline جوه control.js (فقاعات الرسائل وشاشة الخطأ) — لو حبيتي تشيليها امسحي الأسطر دي */
+[style*="#7c5cbf"]{background:var(--brand)!important}
+[style*="#efe9fb"]{background:#F3E8FB!important;color:var(--brand-dark)!important}
+[style*="#5b3fa3"]{color:var(--brand-dark)!important}
+[style*="#f4f1fb"]{background:var(--bg)!important}
