@@ -366,11 +366,122 @@ function pagePx() {
 }
 
 function applyZoom() {
-  const { w, h } = pagePx();
   canvas.setZoom(zoom);
-  canvas.setDimensions({ width: Math.round(w * zoom), height: Math.round(h * zoom) });
+  syncPageOverflow();
   canvas.requestRenderAll();
   $('#zoom-label').textContent = Math.round(zoom * 100) + '%';
+}
+
+// ---------- what runs past the bottom of the page ----------
+// The canvas used to be exactly the page, so a text box that grew past the bottom kept
+// growing where nobody could see it: the words were still there, but the page edge cut
+// them off on screen and she could not read or edit what she was typing. The work area
+// now grows under the page while something sticks out, so the rest of the text stays
+// visible and editable; the part outside the page is tinted and marked with a dashed
+// line at the page edge, and a note says it will not print. Export and the page
+// thumbnail still take the page rectangle only.
+const OVERFLOW_MAX = 2000;
+let overflowPx = 0;
+let overflowRect = null;
+let overflowTimer = null;
+
+function pageOverflowPx() {
+  if (!canvas) return 0;
+  const { h } = pagePx();
+  let bottom = 0;
+  canvas.getObjects().forEach((o) => {
+    if (!o || o._bleed || o._master || o.visible === false) return;
+    const r = o.getBoundingRect(true, true);
+    if (r.top + r.height > bottom) bottom = r.top + r.height;
+  });
+  return Math.min(OVERFLOW_MAX, Math.max(0, Math.ceil(bottom - h)));
+}
+
+function syncPageOverflow() {
+  if (!canvas) return;
+  const { w, h } = pagePx();
+  const need = pageOverflowPx();
+  if (need) {
+    if (!overflowRect) {
+      overflowRect = new fabric.Rect({
+        left: 0, top: h + 1, width: w, height: need + 1,
+        fill: '#e7dbf9', stroke: '#9d7ed6', strokeWidth: 2, strokeDashArray: [12, 8],
+        selectable: false, evented: false, hoverCursor: 'default',
+        excludeFromExport: true, objectCaching: false,
+      });
+      overflowRect._bleed = true;
+      overflowRect.name = '__overflow';
+      canvas.insertAt(overflowRect, 0);
+    }
+    overflowRect.set({ top: h + 1, width: w, height: need + 1 });
+    overflowRect.setCoords();
+  } else if (overflowRect) {
+    canvas.remove(overflowRect);
+    overflowRect = null;
+  }
+  overflowPx = need;
+  const nextWidth = Math.round(w * zoom);
+  const nextHeight = Math.round((h + need) * zoom);
+  if (canvas.getWidth() !== nextWidth || canvas.getHeight() !== nextHeight) {
+    canvas.setDimensions({ width: nextWidth, height: nextHeight });
+    // the taller canvas only takes effect on the next frame; scroll after it lands
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(revealEditingLine);
+  }
+  updateOverflowNote();
+}
+
+function schedulePageOverflow() {
+  if (overflowTimer) clearTimeout(overflowTimer);
+  overflowTimer = setTimeout(() => { overflowTimer = null; syncPageOverflow(); }, 120);
+}
+
+function warnTextOffPage(obj) {
+  if (!obj || (obj.type !== 'textbox' && obj.type !== 'i-text')) return;
+  const { h } = pagePx();
+  const r = obj.getBoundingRect(true, true);
+  const outside = r.top + r.height > h + 0.5;
+  if (outside && !obj._offPageWarned) {
+    obj._offPageWarned = true;
+    toast(L('النص كمّل تحت الصفحة — الجزء اللي بعد الخط المتقطع مش هيتطبع',
+      'The text now runs past the page — what is below the dashed line will not print'));
+  } else if (!outside) {
+    obj._offPageWarned = false;
+  }
+}
+
+function updateOverflowNote() {
+  const panel = $('#panel-props');
+  if (!panel) return;
+  let note = document.getElementById('page-overflow-note');
+  if (!overflowPx) {
+    if (note) note.remove();
+    return;
+  }
+  if (!note) {
+    note = document.createElement('div');
+    note.id = 'page-overflow-note';
+    note.className = 'overflow-note';
+    panel.insertBefore(note, panel.firstChild);
+  }
+  const text = L('فيه جزء من العنصر طالع تحت الصفحة. الجزء اللي بعد الخط المتقطع هيتقص في التصدير — كملي كتابتك عادي، وبعدين صغّري الخط أو حرّكي العنصر لفوق.',
+    'Part of this element runs past the page. What is below the dashed line is cut in the export — keep typing, then lower the font size or move the element up.');
+  if (note.textContent !== text) note.textContent = text;
+}
+
+// While typing, keep the line being written in view instead of letting it slide under
+// the pages bar.
+function revealEditingLine() {
+  const area = $('#canvas-area');
+  const obj = canvas && canvas.getActiveObject();
+  if (!area || !obj || !obj.isEditing || !overflowPx) return;
+  const r = obj.getBoundingRect(true, true);
+  const stage = $('.canvas-stage');
+  const padTop = stage ? parseFloat(getComputedStyle(stage).paddingTop) || 0 : 0;
+  const bottomOnScreen = padTop + (r.top + r.height) * zoom;
+  const visibleTo = area.scrollTop + area.clientHeight - 24;
+  if (bottomOnScreen > visibleTo) {
+    area.scrollTop = Math.min(bottomOnScreen - area.clientHeight + 96, area.scrollHeight - area.clientHeight);
+  }
 }
 
 function fitZoom() {
@@ -403,7 +514,7 @@ function baseName(obj) {
 // project, so they are never written into a page's own record.
 function canvasJSON() {
   const data = canvas.toJSON(PERSIST_PROPS);
-  if (Array.isArray(data.objects)) data.objects = data.objects.filter((o) => !o._master);
+  if (Array.isArray(data.objects)) data.objects = data.objects.filter((o) => !o._master && !o._bleed);
   return JSON.stringify(data);
 }
 
@@ -512,7 +623,10 @@ function pageBytes(page) {
 
 function pageThumb() {
   try {
-    return canvas.toDataURL({ format: 'jpeg', quality: 0.45, multiplier: 0.12 / zoom });
+    // the work area can be taller than the page: take the page rectangle only, in canvas
+    // pixels (fabric crops by width * multiplier and scales by zoom * multiplier)
+    const { w, h } = pagePx();
+    return canvas.toDataURL({ format: 'jpeg', quality: 0.45, multiplier: 0.12 / zoom, left: 0, top: 0, width: w * zoom, height: h * zoom });
   } catch (error) {
     return null;
   }
@@ -656,6 +770,15 @@ async function loadPage(pageRef) {
   const done = () => {
     if (token !== loadToken) return;
     canvas.getObjects().forEach((o) => { baseName(o); if (o.locked) lockObject(o, true); });
+    // Text boxes saved before this version broke their lines by grapheme, which is what
+    // cut the words. They re-wrap at word boundaries when the page opens, so a page made
+    // earlier reads normally too. (Lines imported from a PDF are one line each by design.)
+    canvas.getObjects().forEach((o) => {
+      if (o.type !== 'textbox' || !o.splitByGrapheme || o.name === 'نص PDF') return;
+      o.set('splitByGrapheme', false);
+      o.initDimensions();
+      o.setCoords();
+    });
     canvas.renderAll();
     loadingState = false;
     pushHistory();
@@ -665,6 +788,7 @@ async function loadPage(pageRef) {
     applyMasterTo(canvas, page);
     refreshTocs();
     warnMissingAssets();
+    syncPageOverflow();
   };
   if (page.json) {
     try {
@@ -683,6 +807,83 @@ async function loadPage(pageRef) {
 // ---------- tools ----------
 
 const DEFAULT_FONT = 'Cairo';
+
+// ---------- line wrapping that keeps Arabic words whole ----------
+// A text box could be set to break its lines by grapheme, and that is what cut the
+// words: at the end of a line «النَّحْوُ» became «ا» on one line and «لنَّحْوُ» on the next.
+// A word split across two lines changes the joined shape of its letters, and a haraka
+// left at the start of a line sits on a letter that is no longer there. This breaker
+// fills a line with whole words, keeps every haraka on its own letter, and only splits
+// a single word that is wider than the box on its own. Nothing is ever dropped, and the
+// text keeps flowing in the same box past the bottom of the page.
+const wrapLineByGrapheme = fabric.Textbox.prototype._wrapLine;
+const SPACE_RUN_RE = /[ \t\r]+/;
+
+// One word cut into the pieces that fit the box: every piece starts on a letter (never on
+// a haraka) and ends on a whole grapheme, so the pieces join back into the same word.
+function wordPieces(obj, word, lineIndex, width, offset) {
+  const graphemes = fabric.util.string.graphemeSplit(word);
+  const pieces = [];
+  let piece = [];
+  graphemes.forEach((glyph) => {
+    const next = piece.concat([glyph]);
+    if (piece.length && obj._measureWord(next, lineIndex, offset) > width) {
+      pieces.push(piece);
+      piece = [glyph];
+    } else {
+      piece = next;
+    }
+  });
+  if (piece.length) pieces.push(piece);
+  return pieces;
+}
+
+fabric.Textbox.prototype._wrapLine = function wrapLine(line, lineIndex, desiredWidth, reservedSpace) {
+  if (this.splitByGrapheme) return wrapLineByGrapheme.call(this, line, lineIndex, desiredWidth, reservedSpace);
+  const width = Math.max(1, desiredWidth - (reservedSpace || 0));
+  const words = line.split(SPACE_RUN_RE).filter((w) => w.length);
+  if (!words.length) return [[]];
+  const spaceWidth = this._measureWord([' '], lineIndex, 0);
+  const lines = [];
+  let current = [];
+  let currentWidth = 0;
+  let offset = 0;
+  words.forEach((word) => {
+    wordPieces(this, word, lineIndex, width, offset).forEach((piece) => {
+      const pieceWidth = this._measureWord(piece, lineIndex, offset);
+      if (current.length) {
+        if (currentWidth + spaceWidth + pieceWidth > width) {
+          lines.push(current);
+          current = [];
+          currentWidth = 0;
+        } else {
+          current.push(' ');
+          currentWidth += spaceWidth;
+        }
+      }
+      current = current.concat(piece);
+      currentWidth += pieceWidth;
+      offset += piece.length;
+    });
+    offset += 1; // the space between two words, dropped where the line broke
+  });
+  lines.push(current);
+  return lines;
+};
+
+// A box that was scaled with the corner handles draws its letters stretched, and typing
+// into it made the new text stretched too. The scale is folded into the font size and the
+// width when editing starts, so the box looks the same and the typing comes out normal.
+function normalizeTextScale(obj) {
+  if (!obj || (obj.type !== 'textbox' && obj.type !== 'i-text')) return;
+  const sx = obj.scaleX || 1;
+  const sy = obj.scaleY || 1;
+  if (Math.abs(sx - 1) < 0.01 && Math.abs(sy - 1) < 0.01) return;
+  if (Math.abs(sx - sy) > 0.02) return; // stretched on purpose: keep the shape
+  obj.set({ width: obj.width * sx, fontSize: obj.fontSize * sy, scaleX: 1, scaleY: 1 });
+  obj.initDimensions();
+  obj.setCoords();
+}
 
 function setTool(next) {
   tool = next;
@@ -748,7 +949,7 @@ function addTextObject(kind) {
     textAlign: getLang() === 'ar' ? 'right' : 'left',
     direction: getLang() === 'ar' ? 'rtl' : 'ltr',
     lineHeight: 1.4,
-    splitByGrapheme: true,
+    splitByGrapheme: false,
   });
   canvas.add(obj);
   canvas.setActiveObject(obj);
@@ -2842,6 +3043,7 @@ function syncProps() {
     empty.textContent = t('emptyLayers');
     panel.appendChild(empty);
     pageStylePanel(panel);
+    updateOverflowNote();
     return;
   }
 
@@ -2997,6 +3199,7 @@ function syncProps() {
   grp.appendChild(miniBtn(t('group'), () => groupActive()));
   grp.appendChild(miniBtn(t('ungroup'), () => ungroupActive()));
   panel.appendChild(propRow(t('group'), grp));
+  updateOverflowNote();
 }
 
 // ---------- advanced text: shadow, outline, and wrap beside a picture ----------
@@ -3094,7 +3297,7 @@ function snapTargets(active) {
   const xs = [0, w / 2, w];
   const ys = [0, h / 2, h];
   canvas.getObjects().forEach((o) => {
-    if (o === active || o._master || active._objects && active._objects.indexOf(o) >= 0) return;
+    if (o === active || o._master || o._bleed || active._objects && active._objects.indexOf(o) >= 0) return;
     const r = o.getBoundingRect(true, true);
     xs.push(r.left, r.left + r.width / 2, r.left + r.width);
     ys.push(r.top, r.top + r.height / 2, r.top + r.height);
@@ -3265,7 +3468,7 @@ function pageStylePanel(panel) {
 function syncLayers() {
   const list = $('#layers-list');
   list.innerHTML = '';
-  const objects = canvas ? canvas.getObjects().filter((o) => !o._master).slice().reverse() : [];
+  const objects = canvas ? canvas.getObjects().filter((o) => !o._master && !o._bleed).slice().reverse() : [];
   $('#layers-empty').hidden = objects.length > 0;
   const active = canvas ? canvas.getActiveObjects() : [];
   objects.forEach((obj) => {
@@ -3489,7 +3692,7 @@ async function renderPage(page, format, quality, scale) {
     // The canvas is already pagePx() x zoom, so let the multiplier alone set the
     // resolution. Asking for pagePx() here exported only the zoomed-in corner of
     // the page, leaving the rest of the PDF white.
-    return { url: canvas.toDataURL({ format: format === 'jpg' ? 'jpeg' : 'png', quality: quality || 0.92, multiplier: mult / zoom, left: 0, top: 0 }), links: collectLinks(canvas) };
+    return { url: canvas.toDataURL({ format: format === 'jpg' ? 'jpeg' : 'png', quality: quality || 0.92, multiplier: mult / zoom, left: 0, top: 0, width: pagePx().w * zoom, height: pagePx().h * zoom }), links: collectLinks(canvas) };
   }
   const off = document.createElement('canvas');
   const offCanvas = new fabric.Canvas(off, { width: pagePx().w, height: pagePx().h, backgroundColor: page.bgColor || '#ffffff' });
@@ -3597,19 +3800,30 @@ function bindCanvasEvents() {
       ctx.restore();
     });
   });
-  canvas.on('object:added', () => { if (!loadingState) { pushHistory(); syncLayers(); } });
+  canvas.on('object:added', () => { if (!loadingState) { pushHistory(); syncLayers(); schedulePageOverflow(); } });
   canvas.on('object:moving', (opt) => { if (!loadingState && opt.target) snapObject(opt.target); });
-  canvas.on('mouse:up', () => clearGuides());
+  canvas.on('mouse:up', () => { clearGuides(); schedulePageOverflow(); });
   canvas.on('object:modified', (opt) => {
     clearGuides();
     if (!loadingState && opt && opt.target && opt.target.type === 'image') rewrapFor(opt.target);
-    if (!loadingState) { pushHistory(); syncLayers(); }
+    if (!loadingState) { pushHistory(); syncLayers(); syncPageOverflow(); }
   });
-  canvas.on('object:removed', () => { if (!loadingState) { pushHistory(); syncLayers(); scheduleAssetCleanup(); } });
+  canvas.on('object:removed', () => { if (!loadingState) { pushHistory(); syncLayers(); scheduleAssetCleanup(); schedulePageOverflow(); } });
   canvas.on('selection:created', () => { syncProps(); syncLayers(); });
   canvas.on('selection:updated', () => { syncProps(); syncLayers(); });
   canvas.on('selection:cleared', () => { syncProps(); syncLayers(); });
-  canvas.on('text:changed', () => { if (!loadingState) scheduleSave(); });
+  canvas.on('text:changed', () => {
+    if (loadingState) return;
+    scheduleSave();
+    schedulePageOverflow();
+    revealEditingLine();
+    warnTextOffPage(canvas.getActiveObject());
+  });
+  canvas.on('editing:entered', (opt) => {
+    normalizeTextScale(opt && opt.target);
+    syncPageOverflow();
+  });
+  canvas.on('editing:exited', () => { syncPageOverflow(); syncProps(); });
   canvas.on('mouse:down', (opt) => {
     if (tool === 'eraser') {
       erasing = true;
