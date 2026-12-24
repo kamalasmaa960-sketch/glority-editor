@@ -23,6 +23,7 @@ let canvas = null;
 let zoom = 1;
 let tool = 'select';
 let saving = false;
+let savingPromise = null;
 let saveQueued = false;
 let saveTimer = null;
 let history = [];
@@ -41,6 +42,7 @@ const BLANK_PX = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAA
 const ASSET_CACHE_MAX = 8;
 const assetCache = new Map();
 const sessionAssets = new Set();
+const sessionAssetAt = new Map();
 let assetWrites = Promise.resolve();
 let serializeAssets = true;
 let newAssetBytes = 0;
@@ -78,6 +80,7 @@ function queueAsset(dataUrl) {
   if (assetCache.has(id)) return id;
   rememberAsset(id, dataUrl);
   sessionAssets.add(id);
+  sessionAssetAt.set(id, Date.now());
   assetWrites = assetWrites.then(async () => {
     const db = await openDB();
     const found = await idbOnce(db, 'assets', 'readonly', (store) => store.get(id));
@@ -127,13 +130,32 @@ function patchImageSerialization() {
     delete out._origSrc;
     if (!serializeAssets) return out;
     if (!this._origAsset && typeof this._origSrc === 'string') this._origAsset = queueAsset(this._origSrc);
-    if (!this._assetId) {
+    // The pixels under the object can be replaced (crop, restore, mask bake). The saved
+    // id has to follow the pixels that are actually on screen, otherwise the page reopens
+    // with a different picture — the old one, or the whole picture squeezed into the
+    // cropped frame.
+    if (this.__pixelsSrc && this._assetIdFor !== this.__pixelsSrc) {
+      this._assetId = queueAsset(this.__pixelsSrc);
+      this._assetIdFor = this.__pixelsSrc;
+    }
+    if (!this._assetId && !this._missingAsset) {
       const source = out.src;
       if (typeof source === 'string' && source.indexOf('data:') === 0) this._assetId = queueAsset(source);
     }
     if (this._assetId) out.src = assetRef(this._assetId);
     return out;
   };
+}
+
+// Swaps the picture inside an existing object (crop, restore the original) and marks the
+// asset id as stale, so the next save stores the picture that is really there.
+function replaceImagePixels(obj, element, src) {
+  obj.setElement(element);
+  obj.__pixelsSrc = typeof src === 'string' && src.indexOf('data:') === 0 ? src : null;
+  obj._assetId = null;
+  obj._assetIdFor = null;
+  obj._missingAsset = false;
+  obj.dirty = true;
 }
 
 async function hydrateAssets(data) {
@@ -144,7 +166,14 @@ async function hydrateAssets(data) {
     const id = assetIdOf(obj.src);
     if (id) {
       if (!obj._assetId) obj._assetId = id;
-      jobs.push(assetUrl(id).then((url) => { obj.src = url || BLANK_PX; }));
+      jobs.push(assetUrl(id).then((url) => {
+        if (url) { obj.src = url; obj._missingAsset = false; return; }
+        // The picture itself is gone from this device. Keep the reference untouched so a
+        // later save never overwrites it with a blank pixel.
+        obj._missingAsset = true;
+        if (!obj.src || obj.src === BLANK_PX) obj.src = BLANK_PX;
+        missingAssetCount += 1;
+      }));
     }
   };
   walk(data.backgroundImage);
@@ -152,6 +181,16 @@ async function hydrateAssets(data) {
   if (Array.isArray(data.objects)) data.objects.forEach(walk);
   if (jobs.length) await Promise.all(jobs);
   return data;
+}
+
+let missingAssetCount = 0;
+let missingAssetWarned = false;
+
+function warnMissingAssets() {
+  if (!missingAssetCount || missingAssetWarned) return;
+  missingAssetWarned = true;
+  toast(L('فيه صورة في الصفحة مش موجودة على الجهاز، فهتظهر فاضية. متشالش ولا تتحفظ عليها — ارفعيها تاني أو رجّعي نسخة احتياطية.',
+    'A picture on this page is missing from this device, so it shows blank. Do not save over it — upload it again or restore a backup.'), true);
 }
 
 // Page list without the heavy fields (json + background): opening a book reads only
@@ -185,10 +224,15 @@ async function getFullPage(id) {
 // Only images created in this session are cleaned, so another tab or an older page
 // can never lose one.
 const ASSET_PATTERN = /asset:(a-[0-9a-z]+-[0-9a-z]+-[0-9a-z]+)/g;
+// The picture a crop was made from is kept under _origAsset so "استرجاع الأصل" still works
+// after a reload; it is a bare id, so it needs its own pattern.
+const ORIG_ASSET_PATTERN = /"_origAsset":"(a-[0-9a-z]+-[0-9a-z]+-[0-9a-z]+)"/g;
 
 function scanAssetRefs(text, into) {
   let match = ASSET_PATTERN.exec(text);
   while (match) { into.add(match[1]); match = ASSET_PATTERN.exec(text); }
+  match = ORIG_ASSET_PATTERN.exec(text);
+  while (match) { into.add(match[1]); match = ORIG_ASSET_PATTERN.exec(text); }
 }
 
 function scheduleAssetCleanup() {
@@ -199,6 +243,9 @@ function scheduleAssetCleanup() {
 
 async function cleanUnusedAssets() {
   if (!assetsDirty || !sessionAssets.size) return;
+  // Never tidy up while a save is in flight: the page being written may still be holding
+  // a picture that only exists in this session.
+  if (savingPromise) { clearTimeout(assetGcTimer); assetGcTimer = setTimeout(cleanUnusedAssets, 15000); return; }
   assetsDirty = false;
   try {
     const used = new Set();
@@ -214,9 +261,17 @@ async function cleanUnusedAssets() {
       };
       req.onerror = () => reject(req.error);
     });
+    // The master page and the undo steps hold pictures too.
+    scanAssetRefs(String(masterData().json || ''), used);
+    history.forEach((step) => scanAssetRefs(String(step || ''), used));
     if (canvas) scanAssetRefs(JSON.stringify(canvas.toJSON(PERSIST_PROPS)), used);
+    // A picture added a moment ago may not be in any saved page yet; give it two minutes.
     const unused = [];
-    sessionAssets.forEach((id) => { if (!used.has(id)) unused.push(id); });
+    sessionAssets.forEach((id) => {
+      if (used.has(id)) return;
+      if (Date.now() - (sessionAssetAt.get(id) || 0) < 120000) return;
+      unused.push(id);
+    });
     if (!unused.length) return;
     await new Promise((resolve, reject) => {
       const tx = db.transaction('assets', 'readwrite');
@@ -224,7 +279,7 @@ async function cleanUnusedAssets() {
       tx.oncomplete = resolve;
       tx.onerror = () => reject(tx.error);
     });
-    unused.forEach((id) => { assetCache.delete(id); sessionAssets.delete(id); });
+    unused.forEach((id) => { assetCache.delete(id); sessionAssets.delete(id); sessionAssetAt.delete(id); });
   } catch (error) { /* never block the editor */ }
 }
 
@@ -337,9 +392,17 @@ function baseName(obj) {
 
 // ---------- history ----------
 
+// What a page owns. Master-page objects are drawn on every page but belong to the
+// project, so they are never written into a page's own record.
+function canvasJSON() {
+  const data = canvas.toJSON(PERSIST_PROPS);
+  if (Array.isArray(data.objects)) data.objects = data.objects.filter((o) => !o._master);
+  return JSON.stringify(data);
+}
+
 function pushHistory() {
   if (loadingState || !currentPage) return;
-  const json = JSON.stringify(canvas.toJSON(PERSIST_PROPS));
+  const json = canvasJSON();
   if (history[historyIndex] === json) return;
   history = history.slice(0, historyIndex + 1);
   history.push(json);
@@ -469,42 +532,83 @@ function smallThumb(dataUrl, maxW) {
 
 // Saving writes one page and adjusts the project size by that page's delta: it no
 // longer reads every page of the book, and the thumbnail refreshes at most every 8s.
+// The page and its content are captured in one go, before any waiting, and the write
+// always lands on that page. Before, the function read `currentPage` and the live canvas
+// again after every await: switching page during a save wrote the new (still empty) canvas
+// over the old page and lost whatever had just been added.
 async function saveNow() {
   if (!currentPage) return;
-  if (saving) { saveQueued = true; return; }
+  // While the master page is being edited the canvas holds the master, not the page
+  // behind it: saving it as the page used to replace the page with the master's content.
+  if (masterMode) {
+    if (savingPromise) {
+      saveQueued = true;
+      try { await savingPromise; } catch (error) { /* reported below */ }
+      if (saveQueued) { saveQueued = false; return saveNow(); }
+      return;
+    }
+    const masterJson = canvasJSON();
+    setSaveState('saving');
+    savingPromise = (async () => {
+      await assetWrites;
+      await saveMaster({ json: masterJson });
+      setSaveState('saved');
+    })();
+    try {
+      await savingPromise;
+    } catch (error) {
+      setSaveState('error');
+      toast(t('saveFailed'), true);
+    } finally {
+      savingPromise = null;
+    }
+    return;
+  }
+  if (savingPromise) {
+    saveQueued = true;
+    try { await savingPromise; } catch (error) { /* reported by the save that owns it */ }
+    if (!savingPromise && saveQueued) { saveQueued = false; return saveNow(); }
+    return;
+  }
+  const page = currentPage;
+  const json = canvasJSON();
   saving = true;
   setSaveState('saving');
-  try {
+  savingPromise = (async () => {
     await assetWrites;
-    const before = pageBytes(currentPage);
-    currentPage.json = JSON.stringify(canvas.toJSON(PERSIST_PROPS));
-    if (typeof currentPage.background === 'string' && currentPage.background.indexOf('data:') === 0) {
-      currentPage.background = assetRef(queueAsset(currentPage.background));
+    const before = pageBytes(page);
+    page.json = json;
+    if (typeof page.background === 'string' && page.background.indexOf('data:') === 0) {
+      page.background = assetRef(queueAsset(page.background));
       await assetWrites;
     }
     let thumb = null;
-    if (!currentPage.thumb || Date.now() - lastThumbAt > THUMB_INTERVAL) {
-      thumb = pageThumb();
+    if (!page.thumb || Date.now() - lastThumbAt > THUMB_INTERVAL) {
+      thumb = currentPage && currentPage.id === page.id ? pageThumb() : null;
       lastThumbAt = Date.now();
     }
-    if (thumb) currentPage.thumb = thumb;
-    await savePage(currentPage);
-    const summary = pages.find((p) => p.id === currentPage.id);
-    if (summary) { summary.thumb = currentPage.thumb; summary.hasContent = true; }
-    projectBytes = Math.max(0, projectBytes - before + pageBytes(currentPage) + newAssetBytes);
+    if (thumb) page.thumb = thumb;
+    await savePage(page);
+    const summary = pages.find((p) => p.id === page.id);
+    if (summary) { summary.thumb = page.thumb; summary.hasContent = true; }
+    projectBytes = Math.max(0, projectBytes - before + pageBytes(page) + newAssetBytes);
     newAssetBytes = 0;
     const patch = { sizeBytes: projectBytes, pageCount: pages.length };
     if (thumb) patch.thumb = thumb;
     const updated = await updateProject(projectId, patch);
     if (updated) project = updated;
     setSaveState('saved');
+  })();
+  try {
+    await savingPromise;
   } catch (error) {
     setSaveState('error');
     toast(t('saveFailed'), true);
   } finally {
+    savingPromise = null;
     saving = false;
-    if (saveQueued) { saveQueued = false; scheduleSave(); }
   }
+  if (saveQueued) { saveQueued = false; await saveNow(); }
 }
 
 // ---------- page loading ----------
@@ -523,10 +627,16 @@ async function setPageBackground(page) {
   });
 }
 
+// Only the newest load may touch the canvas: two quick taps on the pages bar used to let
+// the first page's objects land inside the second one.
+let loadToken = 0;
+
 async function loadPage(pageRef) {
+  const token = ++loadToken;
   clearTimeout(saveTimer);
   if (currentPage && currentPage.id !== pageRef.id) await saveNow();
   const full = await getFullPage(pageRef.id);
+  if (token !== loadToken) return;
   const page = full || pageRef;
   currentPage = page;
   history = [];
@@ -537,6 +647,7 @@ async function loadPage(pageRef) {
   canvas.backgroundColor = page.bgColor || '#ffffff';
   await setPageBackground(page);
   const done = () => {
+    if (token !== loadToken) return;
     canvas.getObjects().forEach((o) => { baseName(o); if (o.locked) lockObject(o, true); });
     canvas.renderAll();
     loadingState = false;
@@ -546,10 +657,12 @@ async function loadPage(pageRef) {
     renderPagesBar();
     applyMasterTo(canvas, page);
     refreshTocs();
+    warnMissingAssets();
   };
   if (page.json) {
     try {
       const data = await hydrateAssets(JSON.parse(page.json));
+      if (token !== loadToken) return;
       canvas.loadFromJSON(data, done);
     } catch (error) {
       done();
@@ -1231,15 +1344,18 @@ function makeCropShape(kind, r) {
   return shape;
 }
 
-function startCrop(obj, kind, hole) {
+// mode: 'pixels' cuts the picture itself (only pictures), 'clip' keeps the object and
+// hides whatever falls outside the frame (shapes, text, icons — and pictures too).
+function startCrop(obj, kind, hole, mode) {
   if (cropState) cancelCrop();
+  const clipMode = mode === 'clip' || (!mode && obj.type !== 'image' && !hole);
   frameCut = Boolean(hole);
-  if (obj.angle && !frameCut) { obj.set('angle', 0); obj.setCoords(); }
-  if (obj.getSrc && !obj._origSrc) obj._origSrc = obj.getSrc();
-  if (!frameCut) obj.clipPath = null;
+  if (obj.angle && !frameCut && !clipMode) { obj.set('angle', 0); obj.setCoords(); }
+  if (obj.type === 'image' && obj.getSrc && !obj._origSrc) obj._origSrc = obj.getSrc();
+  if (!frameCut && !clipMode) obj.clipPath = null;
   const r = obj.getBoundingRect(true, true);
   const box = makeCropShape(kind || 'rect', r);
-  cropState = { obj, box };
+  cropState = { obj, box, clipMode, clip: obj.clipPath || null };
   obj.set({ selectable: false, evented: false });
   canvas.add(box);
   canvas.setActiveObject(box);
@@ -1288,6 +1404,47 @@ function applyFrameCut(obj, shape) {
   });
 }
 
+// A crop for anything that is not a picture: the object keeps its own pixels and simply
+// stops showing the part outside the frame. The frame is stored in the object's own space,
+// so it travels with it when it is moved, scaled or rotated.
+function applyClipCrop(obj, box) {
+  box.clone((clip) => {
+    clip.set({
+      fill: '#000', stroke: null, strokeWidth: 0, strokeDashArray: null, opacity: 1, shadow: null,
+      selectable: false, evented: false, excludeFromExport: false, name: '__crop',
+      inverted: false, absolutePositioned: false, dirty: true,
+    });
+    const m = fabric.util.multiplyTransformMatrices(
+      fabric.util.invertTransform(obj.calcTransformMatrix()),
+      clip.calcTransformMatrix(),
+    );
+    fabric.util.applyTransformToObject(clip, m);
+    clip.setCoords();
+    obj.clipPath = clip;
+    obj._clipCrop = true;
+    obj._frameCut = false;
+    obj.dirty = true;
+    endCrop();
+    canvas.requestRenderAll();
+    pushHistory();
+    scheduleSave();
+    syncProps();
+    toast(L('اتعمل القص — العنصر بيظهر جوه الإطار بس', 'Cropped — the element shows only inside the frame'));
+  });
+}
+
+// Takes any crop off: a picture mask, a shape crop or a frame cut.
+function clearCrop(obj) {
+  obj.clipPath = null;
+  obj._clipCrop = false;
+  obj._frameCut = false;
+  obj.dirty = true;
+  canvas.requestRenderAll();
+  pushHistory();
+  scheduleSave();
+  syncProps();
+}
+
 function clearFrameCut(obj) {
   obj.clipPath = null;
   obj._frameCut = false;
@@ -1298,12 +1455,22 @@ function clearFrameCut(obj) {
   syncProps();
 }
 
-function cancelCrop() { endCrop(); }
+function cancelCrop() {
+  if (cropState && cropState.clip !== undefined) {
+    // a cancelled crop puts back the mask the object already had
+    cropState.obj.clipPath = cropState.clip;
+    cropState.obj.dirty = true;
+  }
+  endCrop();
+  canvas.requestRenderAll();
+  pushHistory();
+}
 
 function confirmCrop() {
   if (!cropState) return;
   const { obj, box } = cropState;
   if (frameCut) { applyFrameCut(obj, box); return; }
+  if (cropState.clipMode) { applyClipCrop(obj, box); return; }
   try {
     const br = box.getBoundingRect(true, true);
     const or = obj.getBoundingRect(true, true);
@@ -1337,7 +1504,8 @@ function confirmCrop() {
     }
     const newSrc = off.toDataURL('image/png');
     fabric.Image.fromURL(newSrc, (img) => {
-      obj.setElement(img.getElement());
+      // the object now shows different pixels, so its asset id has to follow them
+      replaceImagePixels(obj, img.getElement(), newSrc);
       obj.set({ left: ix, top: iy, width: off.width, height: off.height, cropX: 0, cropY: 0, scaleX: sx, scaleY: sy, flipX: mirX, flipY: mirY, clipPath: null });
       obj.dirty = true;
       obj.setCoords();
@@ -1369,7 +1537,11 @@ function syncCropBar() {
   const active = Boolean(cropState || freeCropTarget);
   bar.hidden = !active;
   if (!active) return;
-  $('#crop-bar-hint').textContent = cropState ? t('cropHint') : t('cropFreeHint');
+  $('#crop-bar-hint').textContent = cropState
+    ? (cropState.clipMode
+      ? L('حرّكي الإطار وكبّريه أو صغّريه، والعنصر هيظهر جوه الإطار بس، ثم اضغطي تأكيد القص', 'Move and resize the frame: only what is inside it stays, then apply the crop')
+      : t('cropHint'))
+    : t('cropFreeHint');
   const ok = $('#crop-ok');
   ok.textContent = t('confirmCrop');
   ok.hidden = !cropState;
@@ -1392,9 +1564,11 @@ $('#crop-cancel').addEventListener('click', () => {
 
 // free crop: draw a closed shape over the image, it becomes the mask
 let freeCropTarget = null;
+let freeCropMode = 'pixels';
 
-function startFreeCrop(obj, hole) {
+function startFreeCrop(obj, hole, mode) {
   frameCut = Boolean(hole);
+  freeCropMode = mode || (obj.type === 'image' ? 'pixels' : 'clip');
   freeCropTarget = obj;
   obj.set({ selectable: false, evented: false });
   canvas.discardActiveObject();
@@ -1412,9 +1586,9 @@ function finishFreeCrop(path) {
   canvas.freeDrawingBrush.color = drawState.color;
   canvas.freeDrawingBrush.width = drawState.size;
   if (obj) {
-    if (obj.getSrc && !obj._origSrc) obj._origSrc = obj.getSrc();
+    if (obj.type === 'image' && obj.getSrc && !obj._origSrc) obj._origSrc = obj.getSrc();
     obj.set({ selectable: true, evented: true });
-    cropState = { obj, box: path };
+    cropState = { obj, box: path, clipMode: freeCropMode === 'clip', clip: obj.clipPath || null };
     confirmCrop();
     if (cropState) cancelCrop();
     return;
@@ -1427,12 +1601,13 @@ async function restoreOriginal(obj) {
   const src = obj._origSrc || (obj._origAsset ? await assetUrl(obj._origAsset) : null);
   if (!src) return;
   fabric.Image.fromURL(src, (img) => {
-    obj.setElement(img._element || img.getElement());
+    replaceImagePixels(obj, img._element || img.getElement(), src);
+    if (obj._origAsset) { obj._assetId = obj._origAsset; obj.__pixelsSrc = null; obj._assetIdFor = null; }
     obj._adj = { b: 0, c: 0, s: 0 };
     obj.filters = [];
     obj.clipPath = null;
     obj._frameCut = false;
-    obj._assetId = obj._origAsset || queueAsset(src);
+    obj._clipCrop = false;
     const { w, h } = pagePx();
     const scale = Math.min((w * 0.6) / img.width, (h * 0.6) / img.height, 1);
     obj.set({ scaleX: scale, scaleY: scale });
@@ -1442,6 +1617,73 @@ async function restoreOriginal(obj) {
     scheduleSave();
     syncProps();
   }, { crossOrigin: 'anonymous' });
+}
+
+// Transparency as a slider, for every element and for a whole selection.
+function opacitySlider(obj) {
+  const start = Math.round(((obj && obj.opacity != null ? obj.opacity : 1) * 100));
+  const wrap = document.createElement('div');
+  wrap.className = 'opacity-row';
+  const range = document.createElement('input');
+  range.type = 'range';
+  range.min = '0'; range.max = '100'; range.step = '1';
+  range.value = String(start);
+  range.className = 'opacity-range';
+  range.setAttribute('aria-label', L('شفافية العنصر', 'Element opacity'));
+  const num = document.createElement('input');
+  num.type = 'number';
+  num.min = '0'; num.max = '100';
+  num.value = String(start);
+  num.className = 'opacity-num';
+  num.title = '%';
+  const apply = (value, commit) => {
+    const v = Math.min(100, Math.max(0, Math.round(Number(value) || 0)));
+    range.value = String(v);
+    num.value = String(v);
+    setProp({ opacity: v / 100 }, Boolean(commit));
+    if (commit) scheduleSave();
+  };
+  range.addEventListener('input', () => apply(range.value, false));
+  range.addEventListener('change', () => apply(range.value, true));
+  num.addEventListener('change', () => apply(num.value, true));
+  wrap.appendChild(range);
+  wrap.appendChild(num);
+  return wrap;
+}
+
+// Transparency for everything; crop and flip for everything that is not a picture (a
+// picture already has its own, deeper crop tools right above).
+function commonToolsPanel(panel, obj, single) {
+  panel.appendChild(propRow(L('الشفافية', 'Opacity'), opacitySlider(obj)));
+  if (!single || obj.type === 'image') return;
+
+  const crop = document.createElement('div');
+  crop.className = 'prop-btns';
+  crop.appendChild(miniBtn(L('مستطيل', 'Rectangle'), () => startCrop(obj, 'rect', false, 'clip'), false, L('اسحبي الإطار وبعدين «تأكيد القص»', 'Drag the frame, then apply the crop')));
+  crop.appendChild(miniBtn(L('دائرة', 'Circle'), () => startCrop(obj, 'circle', false, 'clip'), false, L('قص على شكل دائرة', 'Crop to a circle')));
+  crop.appendChild(miniBtn(L('حر', 'Free'), () => startFreeCrop(obj, false, 'clip'), false, L('ارسمي حول الجزء اللي عايزة تسيبيه', 'Draw around the part to keep')));
+  if (obj.clipPath || obj._frameCut) {
+    crop.appendChild(miniBtn(L('إزالة القص', 'Remove crop'), () => clearCrop(obj), false, L('يرجّع العنصر كامل', 'Brings the element back whole')));
+  }
+  panel.appendChild(propRow(L('قص', 'Crop'), crop));
+
+  const isText = obj.type === 'textbox' || obj.type === 'i-text';
+  const flip = document.createElement('div');
+  flip.className = 'prop-btns';
+  flip.appendChild(miniBtn('⇄', () => { obj.set('scaleX', -(obj.scaleX || 1)); obj.setCoords(); canvas.requestRenderAll(); pushHistory(); scheduleSave(); syncProps(); }, false, L('قلب أفقي', 'Flip across')));
+  flip.appendChild(miniBtn('⇅', () => { obj.set('scaleY', -(obj.scaleY || 1)); obj.setCoords(); canvas.requestRenderAll(); pushHistory(); scheduleSave(); syncProps(); }, false, L('قلب رأسي', 'Flip down')));
+  if (!isText) {
+    flip.appendChild(miniBtn(L('ظل', 'Shadow'), () => {
+      if (obj.shadow) obj.set('shadow', null);
+      else obj.set('shadow', new fabric.Shadow({ color: 'rgba(60,40,120,0.35)', blur: 10, offsetX: 3, offsetY: 4 }));
+      obj.dirty = true;
+      canvas.requestRenderAll();
+      pushHistory();
+      scheduleSave();
+      syncProps();
+    }, Boolean(obj.shadow), L('ظل خلف العنصر', 'Shadow behind the element')));
+  }
+  panel.appendChild(propRow(L('أدوات العنصر', 'Element tools'), flip));
 }
 
 function imagePropsPanel(panel, obj) {
@@ -2419,7 +2661,9 @@ function syncProps() {
   if (cropState) {
     const hint = document.createElement('div');
     hint.className = 'prop-empty';
-    hint.textContent = t('cropHint');
+    hint.textContent = cropState.clipMode
+      ? L('العنصر هيظهر جوه الإطار بس. حرّكي الإطار أو كبّريه، وبعدين «تأكيد القص».', 'Only what is inside the frame stays. Move or resize it, then apply the crop.')
+      : t('cropHint');
     panel.appendChild(hint);
     const wrap = document.createElement('div');
     wrap.className = 'prop-btns';
@@ -2466,6 +2710,17 @@ function syncProps() {
   const isText = obj.type === 'textbox' || obj.type === 'i-text';
   const single = obj.type !== 'activeSelection';
 
+  // The two page buttons sit at the top: they are the first thing wanted when an
+  // element is in the wrong page, and the panel below them is long.
+  const across = document.createElement('div');
+  across.className = 'prop-btns';
+  across.appendChild(miniBtn(L('نقل لصفحة', 'Move to page'), () => openPagePicker('move'), false, L('ينقل العنصر لصفحة تانية', 'Moves the element to another page')));
+  across.appendChild(miniBtn(L('نسخ لصفحة', 'Copy to page'), () => openPagePicker('copy'), false, L('ينسخ العنصر لصفحة تانية', 'Copies the element to another page')));
+  panel.appendChild(propRow(L('بين الصفحات', 'Across pages'), across));
+
+  // The same basic tools for every element: transparency first, then crop and flip. A
+  // rectangle or a text box is no longer a second-class citizen next to a picture.
+  commonToolsPanel(panel, obj, single);
   if (obj.type === 'image' && single) {
     imagePropsPanel(panel, obj);
   }
@@ -2556,8 +2811,6 @@ function syncProps() {
       panel.appendChild(lh);
     }
   }
-
-  panel.appendChild(propRow(t('opacity'), numInput((obj.opacity == null ? 1 : obj.opacity) * 100, (v) => setProp({ opacity: Math.min(100, Math.max(0, v)) / 100 }), 0, 100)));
 
   if (single) {
     const rect = obj.getBoundingRect(true, true);
@@ -3264,6 +3517,85 @@ $('#project-title').addEventListener('click', async () => {
   }
 });
 
+// ---------- the tool column and the subscription button ----------
+// The tool column is a thin strip on the inline-start edge; the subscription button used
+// to sit on top of it. It now lives in the top bar, and a small button hides or shows the
+// whole column (the choice is remembered on the device).
+
+const TOOLS_HIDDEN_KEY = 'es_tools_hidden';
+
+function applyToolsHidden(hidden) {
+  const shell = document.querySelector('.editor-shell');
+  if (shell) shell.classList.toggle('tools-hidden', Boolean(hidden));
+  const btn = $('#btn-tools-toggle');
+  if (btn) {
+    btn.setAttribute('aria-pressed', hidden ? 'true' : 'false');
+    btn.title = hidden ? L('إظهار شريط الأدوات', 'Show the tools') : L('إخفاء شريط الأدوات', 'Hide the tools');
+  }
+}
+
+function setupToolColumn() {
+  const shell = document.querySelector('.editor-shell');
+  const topbar = document.querySelector('.editor-topbar');
+  if (!shell || !topbar) return;
+  if (!$('#btn-tools-toggle')) {
+    const btn = document.createElement('button');
+    btn.className = 'icon-btn';
+    btn.id = 'btn-tools-toggle';
+    btn.type = 'button';
+    btn.title = L('إخفاء شريط الأدوات', 'Hide the tools');
+    btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="5" height="16" rx="1.6"/><path d="M12 7h9M12 12h9M12 17h6"/></svg>';
+    btn.addEventListener('click', () => {
+      const hidden = !shell.classList.contains('tools-hidden');
+      try { localStorage.setItem(TOOLS_HIDDEN_KEY, hidden ? '1' : '0'); } catch (error) { /* private mode */ }
+      applyToolsHidden(hidden);
+      if (!hidden) setTimeout(() => { try { fitZoom(); } catch (error) { /* ignore */ } }, 80);
+    });
+    const panelBtn = $('#btn-panel');
+    topbar.insertBefore(btn, panelBtn || null);
+  }
+  let saved = '0';
+  try { saved = localStorage.getItem(TOOLS_HIDDEN_KEY) || '0'; } catch (error) { /* private mode */ }
+  applyToolsHidden(saved === '1');
+  adoptSubButton();
+}
+
+// gate.js drops the subscription button on the page edge, over the tools. It is moved
+// into the top bar as soon as it appears; the button itself is left alone otherwise.
+function adoptSubButton() {
+  const topbar = document.querySelector('.editor-topbar');
+  if (!topbar) return false;
+  const btn = document.getElementById('es-sub-btn');
+  if (!btn) return false;
+  if (btn.parentElement === topbar) return true;
+  btn.classList.add('es-top-btn');
+  // gate.js positions it on the page edge; clear that so it sits in the bar instead.
+  btn.style.position = 'static';
+  btn.style.top = 'auto';
+  btn.style.bottom = 'auto';
+  btn.style.right = 'auto';
+  btn.style.left = 'auto';
+  btn.style.transform = 'none';
+  btn.style.writingMode = 'horizontal-tb';
+  btn.style.boxShadow = 'none';
+  btn.style.borderRadius = '9px';
+  btn.style.padding = '0 12px';
+  btn.style.height = '36px';
+  btn.style.letterSpacing = '0';
+  const panelBtn = $('#btn-panel');
+  topbar.insertBefore(btn, panelBtn || null);
+  return true;
+}
+
+function watchSubButton() {
+  if (adoptSubButton()) return;
+  let tries = 0;
+  const timer = setInterval(() => {
+    tries += 1;
+    if (adoptSubButton() || tries > 60) clearInterval(timer);
+  }, 500);
+}
+
 function updateOnlineState() {
   const banner = $('#offline-banner');
   if (navigator.onLine) banner.hidden = true;
@@ -3324,6 +3656,8 @@ async function init() {
   updateOnlineState();
   applyLang();
   extrasBar();
+  setupToolColumn();
+  watchSubButton();
   window.addEventListener('resize', () => { /* keep current zoom on rotate */ });
 }
 
@@ -3331,83 +3665,411 @@ window.__gloritySave = async () => { try { await saveNow(); } catch (error) { /*
 init();
 
 
-// ---------- ready-made covers (managed from the control panel) ----------
+// ---------- picture library (every picture uploaded from the control panel) ----------
+// The pictures sit in a docked panel on the right of the canvas, scrollable, and a tap
+// puts the picture on the page that is open — so the same library serves a cover and
+// any inner page. "Fill the page" makes the picture the whole page (a ready-made cover).
 
 function coverFetch(path) {
   return fetch(path, { headers: { authorization: 'Bearer ' + (localStorage.getItem('es_token') || '') }, cache: 'no-store' });
 }
 
-$('#btn-covers').addEventListener('click', async () => {
-  const back = document.createElement('div');
-  back.style.cssText = 'position:fixed;inset:0;z-index:5000;background:rgba(20,10,40,.55);display:flex;align-items:center;justify-content:center;padding:12px;direction:rtl';
-  const box = document.createElement('div');
-  box.style.cssText = 'background:#fff;color:#2a2340;border-radius:16px;max-width:560px;width:100%;max-height:85vh;overflow:auto;padding:16px;font-family:Cairo,system-ui,sans-serif';
-  box.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">اختاري غلاف</b><button id="cov-close" class="btn btn-ghost">إغلاق</button></div><p id="cov-msg" style="font-size:13px;color:#6c6486">جاري التحميل...</p><div id="cov-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:10px"></div>';
-  back.appendChild(box);
-  document.body.appendChild(back);
-  const close = () => back.remove();
-  box.querySelector('#cov-close').onclick = close;
-  back.addEventListener('click', (e) => { if (e.target === back) close(); });
-  const msg = box.querySelector('#cov-msg');
-  const grid = box.querySelector('#cov-grid');
+const picLib = { covers: null, loading: false, blobs: new Map(), broken: new Set(), fill: false };
+const picLibEls = {};
+const picGate = { active: 0, queue: [] };
+
+function picSlot() {
+  if (picGate.active < 4) { picGate.active += 1; return Promise.resolve(); }
+  return new Promise((resolve) => picGate.queue.push(resolve));
+}
+
+function picFree() {
+  const next = picGate.queue.shift();
+  if (next) next();
+  else picGate.active = Math.max(0, picGate.active - 1);
+}
+
+function buildPicDock() {
+  if (picLibEls.dock) return picLibEls;
+  const main = document.querySelector('.editor-main');
+  const toolbar = document.querySelector('.editor-toolbar');
+  if (!main || !toolbar) return picLibEls;
+
+  const dock = document.createElement('aside');
+  dock.className = 'pic-dock';
+  dock.id = 'pic-dock';
+  dock.hidden = true;
+  dock.innerHTML = '<div class="pic-dock-head"><b class="pic-dock-title">الصور</b>'
+    + '<button type="button" class="pic-dock-close" id="pic-close" title="إغلاق">&times;</button></div>'
+    + '<div class="pic-dock-bar">'
+    + '<label class="pic-fill"><input type="checkbox" id="pic-fill"> املأ الصفحة</label>'
+    + '<button type="button" class="pic-refresh" id="pic-refresh">تحديث</button>'
+    + '</div>'
+    + '<div class="pic-msg" id="pic-msg">جاري تحميل الصور...</div>'
+    + '<div class="pic-grid" id="pic-grid"></div>';
+  // Right after the toolbar, which is the inline-start edge: the panel lands on the
+  // right of the canvas in Arabic and on the left in English.
+  toolbar.insertAdjacentElement('afterend', dock);
+
+  picLibEls.dock = dock;
+  picLibEls.grid = dock.querySelector('#pic-grid');
+  picLibEls.msg = dock.querySelector('#pic-msg');
+  picLibEls.fill = dock.querySelector('#pic-fill');
+  dock.querySelector('#pic-close').addEventListener('click', () => openPicDock(false));
+  dock.querySelector('#pic-refresh').addEventListener('click', () => loadPicList(true));
+  picLibEls.fill.addEventListener('change', () => { picLib.fill = picLibEls.fill.checked; });
+  return picLibEls;
+}
+
+function openPicDock(open) {
+  const els = buildPicDock();
+  if (!els.dock) return;
+  const show = open === undefined ? els.dock.hidden : Boolean(open);
+  els.dock.hidden = !show;
+  const btn = $('#btn-covers');
+  if (btn) btn.classList.toggle('active', show);
+  if (show) loadPicList(false);
+}
+
+async function loadPicList(force) {
+  const els = buildPicDock();
+  if (!els.grid || picLib.loading) return;
+  if (picLib.covers && !force) { renderPicGrid(); return; }
+  picLib.loading = true;
+  els.msg.hidden = false;
+  els.msg.classList.remove('pic-msg-error');
+  els.msg.textContent = 'جاري تحميل الصور...';
   try {
     const res = await coverFetch('/api/covers');
-    const data = await res.json();
-    if (!data.ok) { msg.textContent = data.error || 'مقدرتش أحمّل الأغلفة'; return; }
-    if (!data.covers.length) { msg.textContent = 'مفيش أغلفة متاحة لسه.'; return; }
-    msg.textContent = 'دوسي على غلاف عشان يتضاف كصفحة جديدة في أول الكتاب. تقدري تضيفي أكتر من غلاف.';
-    data.covers.forEach((cv, index) => {
-      const cell = document.createElement('button');
-      cell.style.cssText = 'border:1px solid #cfc6e6;border-radius:10px;background:#faf8ff;padding:6px;cursor:pointer;font:inherit;color:inherit';
-      cell.innerHTML = '<div style="height:130px;background:#eee;border-radius:6px;overflow:hidden"><img alt="" style="width:100%;height:100%;object-fit:cover"></div><div style="font-size:12px;margin-top:4px"></div>';
-      cell.lastChild.textContent = cv.title || '';
-      grid.appendChild(cell);
-      let blobUrl = null;
-      const loadCover = () => coverFetch('/api/cover-image/' + cv.id).then(async (r) => {
-        if (r.ok) return r.blob();
-        let reason = 'الصورة مش متاحة';
-        try { const j = await r.json(); if (j && j.error) reason = j.error; } catch (e) {}
-        throw new Error(reason);
-      }).then((b) => {
-        blobUrl = URL.createObjectURL(b);
-        cell.querySelector('img').src = blobUrl;
-        cell._blob = b;
-      }).catch((e) => {
-        cell.style.opacity = '.55';
-        cell.lastChild.textContent = (cv.title || '') + ' — ' + (e.message || 'مش متاحة');
-      });
-      setTimeout(loadCover, index * 250);
-      cell.onclick = async () => {
-        if (!cell._blob) { toast('الصورة لسه بتحمل أو مش متاحة', true); return; }
-        const dataUrl = await new Promise((resolve, reject) => {
-          const r = new FileReader();
-          r.onload = () => resolve(r.result);
-          r.onerror = () => reject(r.error);
-          r.readAsDataURL(cell._blob);
-        });
-        close();
-        await saveNow();
-        const page = await addPage(projectId, -1);
-        await updateProject(projectId, {});
-        pages = await getPageList(projectId);
-        await loadPage(page);
-        fabric.Image.fromURL(dataUrl, (img) => {
-          const { w, h } = pagePx();
-          const scale = Math.max(w / img.width, h / img.height);
-          img.set({ left: (w - img.width * scale) / 2, top: (h - img.height * scale) / 2, scaleX: scale, scaleY: scale });
-          img._origSrc = dataUrl;
-          canvas.add(img);
-          canvas.sendToBack(img);
-          canvas.renderAll();
-          saveNow().then(() => { refreshProjectSize(projectId); renderPagesBar(); });
-          toast('تمت إضافة الغلاف');
-        });
-      };
-    });
-  } catch (e) {
-    msg.textContent = 'مفيش اتصال. الأغلفة محتاجة إنترنت.';
+    const data = await res.json().catch(() => null);
+    if (!data || !data.ok) throw new Error((data && data.error) || 'مقدرتش أحمّل الصور');
+    if (force) {
+      picLib.blobs.forEach((row) => { try { URL.revokeObjectURL(row.url); } catch (e) { /* ignore */ } });
+      picLib.blobs.clear();
+      picLib.broken.clear();
+    }
+    picLib.covers = data.covers || [];
+    renderPicGrid();
+  } catch (error) {
+    els.msg.hidden = false;
+    els.msg.classList.add('pic-msg-error');
+    els.msg.textContent = error.message || 'مفيش اتصال. الصور محتاجة إنترنت.';
+    els.grid.innerHTML = '';
+  } finally {
+    picLib.loading = false;
   }
+}
+
+function renderPicGrid() {
+  const els = buildPicDock();
+  if (!els.grid) return;
+  els.grid.innerHTML = '';
+  const covers = picLib.covers || [];
+  if (!covers.length) {
+    els.msg.hidden = false;
+    els.msg.classList.remove('pic-msg-error');
+    els.msg.textContent = 'مفيش صور متاحة لسه. ارفعي صور من لوحة التحكم وهتظهر هنا.';
+    return;
+  }
+  els.msg.hidden = true;
+  covers.forEach((cv) => {
+    const cell = document.createElement('button');
+    cell.type = 'button';
+    cell.className = 'pic-cell';
+    const frame = document.createElement('span');
+    frame.className = 'pic-cell-img';
+    const img = document.createElement('img');
+    img.alt = '';
+    img.draggable = false;
+    frame.appendChild(img);
+    const cap = document.createElement('span');
+    cap.className = 'pic-cell-name';
+    cap.textContent = cv.title || ('#' + cv.id);
+    cell.appendChild(frame);
+    cell.appendChild(cap);
+    cell.addEventListener('click', () => usePic(cv, cell));
+    els.grid.appendChild(cell);
+    loadPicThumb(cv, img, cap, cell);
+  });
+}
+
+async function loadPicThumb(cv, img, cap, cell) {
+  const cached = picLib.blobs.get(cv.id);
+  if (cached) { img.src = cached.url; return; }
+  if (picLib.broken.has(cv.id)) { cell.classList.add('pic-broken'); return; }
+  await picSlot();
+  try {
+    const res = await coverFetch('/api/cover-image/' + cv.id);
+    if (!res.ok) {
+      let reason = 'مش متاحة';
+      try { const j = await res.json(); if (j && j.error) reason = j.error; } catch (e) { /* not json */ }
+      throw new Error(reason);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    picLib.blobs.set(cv.id, { blob, url });
+    img.src = url;
+  } catch (error) {
+    picLib.broken.add(cv.id);
+    cell.classList.add('pic-broken');
+    cap.textContent = (cv.title || ('#' + cv.id)) + ' — ' + (error.message || 'مش متاحة');
+  } finally {
+    picFree();
+  }
+}
+
+function blobDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(blob);
+  });
+}
+
+async function usePic(cv, cell) {
+  const cached = picLib.blobs.get(cv.id);
+  if (!cached) { toast('الصورة لسه بتحمل — استني ثانية', true); return; }
+  if (!currentPage) return;
+  let dataUrl;
+  try { dataUrl = await blobDataUrl(cached.blob); } catch (error) { toast('مقدرتش أقرا الصورة', true); return; }
+  const fill = picLib.fill;
+  insertPicOnPage(dataUrl, fill);
+  if (cell) {
+    cell.classList.add('pic-used');
+    setTimeout(() => cell.classList.remove('pic-used'), 900);
+  }
+  // On a tablet the panel covers the page, so it steps aside to show the result.
+  if (window.matchMedia('(max-width: 860px)').matches) openPicDock(false);
+}
+
+function insertPicOnPage(dataUrl, fill) {
+  return new Promise((resolve) => {
+    fabric.Image.fromURL(dataUrl, async (img) => {
+      const { w, h } = pagePx();
+      const scale = fill
+        ? Math.max(w / img.width, h / img.height)
+        : Math.min((w * 0.85) / img.width, (h * 0.85) / img.height, 1);
+      img.set({ left: (w - img.width * scale) / 2, top: (h - img.height * scale) / 2, scaleX: scale, scaleY: scale });
+      img._origSrc = dataUrl;
+      baseName(img);
+      setTool('select');
+      canvas.add(img);
+      if (fill) canvas.sendToBack(img);
+      canvas.setActiveObject(img);
+      canvas.requestRenderAll();
+      await assetWrites;
+      pushHistory();
+      syncLayers();
+      syncProps();
+      await saveNow();
+      toast(fill ? 'الصورة بقت الصفحة كلها' : 'الصورة اتضافت في الصفحة');
+      resolve();
+    }, { crossOrigin: 'anonymous' });
+  });
+}
+
+// The footer button that used to open the covers dialog now shows the library.
+$('#btn-covers').addEventListener('click', () => {
+  const els = buildPicDock();
+  openPicDock(els.dock ? els.dock.hidden : true);
 });
+(function relabelCoversButton() {
+  const btn = $('#btn-covers');
+  if (!btn) return;
+  btn.textContent = 'صور';
+  btn.title = 'مكتبة الصور';
+})();
+
+
+// ---------- moving and copying an element between pages ----------
+
+function transferObjects() {
+  if (!canvas || !canvas.getActiveObjects) return [];
+  return canvas.getActiveObjects().filter((o) => o && !o._master);
+}
+
+function openPagePicker(mode) {
+  if (masterMode) { toast(L('مش متاح وانتي بتعدّلي صفحة الماستر', 'Not available while editing the master page'), true); return; }
+  if (!pages.length) return;
+  if (!transferObjects().length) { toast(L('اختاري العنصر الأول', 'Select the element first'), true); return; }
+  if (pages.length < 2) { toast(L('مفيش صفحة تانية — ضيفي صفحة الأول', 'There is no other page yet — add one first'), true); return; }
+  const here = currentPage ? currentPage.id : null;
+  const back = document.createElement('div');
+  back.className = 'dialog-backdrop';
+  const box = document.createElement('div');
+  box.className = 'dialog xfer-dialog';
+  const head = document.createElement('h2');
+  head.textContent = mode === 'move' ? L('نقل العنصر لصفحة', 'Move the element to a page') : L('نسخ العنصر لصفحة', 'Copy the element to a page');
+  const sub = document.createElement('p');
+  sub.className = 'dialog-sub';
+  sub.textContent = L('اختاري رقم الصفحة اللي العنصر يروحلها. هيفضل بنفس مكانه ومقاسه.', 'Pick the page. The element keeps its place and size.');
+  box.appendChild(head);
+  box.appendChild(sub);
+
+  const field = document.createElement('div');
+  field.className = 'field';
+  const label = document.createElement('label');
+  label.textContent = L('رقم الصفحة', 'Page number');
+  const num = document.createElement('input');
+  num.type = 'number';
+  num.min = 1;
+  num.max = pages.length;
+  num.inputMode = 'numeric';
+  num.value = '';
+  num.placeholder = L('مثال: 6', 'for example 6');
+  field.appendChild(label);
+  field.appendChild(num);
+  box.appendChild(field);
+
+  const grid = document.createElement('div');
+  grid.className = 'xfer-grid';
+  const close = () => back.remove();
+  pages.forEach((page, i) => {
+    const cell = document.createElement('button');
+    cell.type = 'button';
+    cell.className = 'xfer-page' + (page.id === here ? ' xfer-here' : '');
+    if (page.thumb) {
+      const img = document.createElement('img');
+      img.src = page.thumb;
+      img.alt = '';
+      img.draggable = false;
+      cell.appendChild(img);
+    }
+    const n = document.createElement('span');
+    n.textContent = String(i + 1);
+    cell.appendChild(n);
+    if (page.id === here) {
+      const tag = document.createElement('em');
+      tag.textContent = L('الحالية', 'current');
+      cell.appendChild(tag);
+      cell.disabled = true;
+    } else {
+      cell.addEventListener('click', () => { close(); doTransfer(mode, page.id); });
+    }
+    grid.appendChild(cell);
+  });
+  box.appendChild(grid);
+
+  const actions = document.createElement('div');
+  actions.className = 'dialog-actions';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'btn btn-ghost';
+  cancel.textContent = L('إلغاء', 'Cancel');
+  cancel.addEventListener('click', close);
+  const go = document.createElement('button');
+  go.type = 'button';
+  go.className = 'btn btn-primary';
+  go.textContent = L('تنفيذ', 'Go');
+  go.addEventListener('click', () => {
+    const n = Number(num.value);
+    if (!(n >= 1 && n <= pages.length)) { toast(L('رقم الصفحة غلط', 'That page number is wrong'), true); return; }
+    const target = pages[n - 1];
+    close();
+    doTransfer(mode, target.id);
+  });
+  actions.appendChild(cancel);
+  actions.appendChild(go);
+  box.appendChild(actions);
+
+  back.appendChild(box);
+  back.addEventListener('click', (e) => { if (e.target === back) close(); });
+  document.body.appendChild(back);
+  setTimeout(() => { try { num.focus(); } catch (e) { /* ignore */ } }, 60);
+}
+
+// The element is written into the target page's own saved canvas, so the page keeps
+// loading, exporting and saving exactly as before.
+async function doTransfer(mode, targetId) {
+  const objs = transferObjects();
+  if (!objs.length) { toast(L('اختاري العنصر الأول', 'Select the element first'), true); return; }
+  if (!currentPage || targetId === currentPage.id) { toast(L('دي الصفحة اللي انتي فيها', 'That is the page you are on'), true); return; }
+  if (canvas.getActiveObject() && canvas.getActiveObject().type === 'activeSelection') {
+    // Leaving the multi-selection hands every object back its own left/top, so the
+    // element keeps its place on the page it is going to.
+    canvas.discardActiveObject();
+    canvas.requestRenderAll();
+  }
+  let payloads;
+  try {
+    payloads = objs.map((o) => o.toObject(PERSIST_PROPS));
+  } catch (error) {
+    toast(L('مقدرتش أجهّز العنصر', 'Could not prepare the element'), true);
+    return;
+  }
+  await assetWrites;
+  let target = null;
+  try { target = await getFullPage(targetId); } catch (error) { target = null; }
+  if (!target) { toast(L('الصفحة مش موجودة', 'That page is missing'), true); return; }
+  let doc = null;
+  if (target.json) {
+    try { doc = JSON.parse(target.json); } catch (error) { doc = null; }
+  }
+  if (!doc || typeof doc !== 'object') doc = { version: fabric.version, objects: [] };
+  if (!Array.isArray(doc.objects)) doc.objects = [];
+  doc.objects = doc.objects.concat(payloads);
+  target.json = JSON.stringify(doc);
+  try {
+    await savePage(target);
+  } catch (error) {
+    toast(L('مقدرتش أحفظ في الصفحة التانية', 'Could not save into that page'), true);
+    return;
+  }
+
+  if (mode === 'move') {
+    objs.forEach((o) => canvas.remove(o));
+    canvas.discardActiveObject();
+    canvas.requestRenderAll();
+    await saveNow();
+    // The element now lives on the other page, so this page's undo stack starts fresh
+    // instead of bringing back a second copy of it.
+    history = [];
+    historyIndex = -1;
+    pushHistory();
+    syncLayers();
+    syncProps();
+    scheduleAssetCleanup();
+  }
+
+  try {
+    const shot = await renderPageDataUrl(target, 'jpeg', 0.7, 0.3);
+    const small = await smallThumb(shot, 90);
+    if (small) { target.thumb = small; await savePage(target); }
+  } catch (error) { /* the thumbnail catches up the next time that page is saved */ }
+
+  await refreshProjectSize(projectId);
+  pages = await getPageList(projectId);
+  renderPagesBar();
+  const at = pages.findIndex((p) => p.id === targetId) + 1;
+  transferDone(mode, at);
+}
+
+function transferDone(mode, pageAt) {
+  const old = document.getElementById('xfer-bar');
+  if (old) old.remove();
+  const bar = document.createElement('div');
+  bar.id = 'xfer-bar';
+  bar.className = 'xfer-bar';
+  const text = document.createElement('span');
+  text.textContent = mode === 'move'
+    ? L('اتنقل للصفحة ' + pageAt, 'Moved to page ' + pageAt)
+    : L('اتنسخ للصفحة ' + pageAt, 'Copied to page ' + pageAt);
+  const go = document.createElement('button');
+  go.type = 'button';
+  go.className = 'btn btn-primary';
+  go.textContent = L('روحي للصفحة', 'Open the page');
+  go.addEventListener('click', () => { bar.remove(); goToPage(pageAt); });
+  const done = document.createElement('button');
+  done.type = 'button';
+  done.className = 'btn btn-ghost';
+  done.textContent = L('تم', 'Done');
+  done.addEventListener('click', () => bar.remove());
+  bar.appendChild(text);
+  bar.appendChild(go);
+  bar.appendChild(done);
+  document.body.appendChild(bar);
+}
 
 
 // ---------- AI panel (text, images, covers, chat) ----------
