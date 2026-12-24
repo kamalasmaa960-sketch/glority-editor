@@ -6,12 +6,19 @@ import {
 } from './db.js';
 import { t, toggleLang, getLang, applyLang } from './i18n.js';
 import { pickPdfPages } from './pdf-import.js';
-import { renderPageImage, parseRanges } from './pdfutil.js';
+import { renderPageImage, parseRanges, ensurePdfjs } from './pdfutil.js';
 import { initAI } from './ai-tools.js';
 import { renderEquationPng, equationDialog, tableDialog, tableDataDialog, chartDialog, makeExtraShape } from './insert-tools.js';
 import { shape3dDialog } from './shapes3d.js';
 
 const $ = (sel) => document.querySelector(sel);
+// A colour from app.css, so the canvas handles follow the theme instead of a copy of it.
+function brandColor(name, fallback) {
+  try {
+    const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return value || fallback;
+  } catch (error) { return fallback; }
+}
 const PERSIST_PROPS = ['name', 'locked', '_adj', '_assetId', '_origAsset', '_latex', '_table', '_chart', 'link', '_icon', '_frameCut', '_style', '_heading', '_toc', '_master', '_wrap', '_wrapOrig', '_3d'];
 const MM = 96 / 25.4;
 
@@ -1256,20 +1263,68 @@ $('#img-input').addEventListener('change', async () => {
   }, { crossOrigin: 'anonymous' });
 });
 
+const ADJ_DEFAULTS = { b: 0, c: 0, s: 0, hue: 0, exp: 0, temp: 0, bw: 0, blur: 0 };
+
+// One slider per filter. The values live on the object as `_adj` (saved with the page)
+// and the fabric filters are rebuilt from them, so a page reopens with the same picture.
+const ADJ_ROWS = [
+  ['b', 'السطوع', 'Brightness', -100, 100],
+  ['c', 'التباين', 'Contrast', -100, 100],
+  ['s', 'التشبع', 'Saturation', -100, 100],
+  ['hue', 'درجة اللون', 'Hue', -180, 180],
+  ['exp', 'الإضاءة', 'Exposure', -100, 100],
+  ['temp', 'حرارة اللون', 'Temperature', -100, 100],
+  ['blur', 'بلور خفيف', 'Soft blur', 0, 100],
+];
+
 function imageAdj(obj) {
-  if (!obj._adj) obj._adj = { b: 0, c: 0, s: 0 };
+  if (!obj._adj || typeof obj._adj !== 'object') obj._adj = Object.assign({}, ADJ_DEFAULTS);
+  Object.keys(ADJ_DEFAULTS).forEach((key) => {
+    if (typeof obj._adj[key] !== 'number' || Number.isNaN(obj._adj[key])) obj._adj[key] = ADJ_DEFAULTS[key];
+  });
   return obj._adj;
 }
 
+// Exposure (a gain) and colour temperature (a warm/cool shift) are one colour matrix.
+function adjMatrix(adj) {
+  const gain = Math.pow(2, adj.exp / 50);
+  const warm = adj.temp / 100;
+  const r = gain * (1 + 0.28 * warm);
+  const g = gain * (1 + 0.03 * warm);
+  const b = gain * (1 - 0.28 * warm);
+  return [r, 0, 0, 0, 0, 0, g, 0, 0, 0, 0, 0, b, 0, 0, 0, 0, 0, 1, 0];
+}
+
 function applyImageFilters(obj) {
+  if (!obj || obj.type !== 'image') return;
   const adj = imageAdj(obj);
   const F = fabric.Image.filters;
-  obj.filters = [];
-  if (adj.b) obj.filters.push(new F.Brightness({ brightness: adj.b / 100 }));
-  if (adj.c) obj.filters.push(new F.Contrast({ contrast: adj.c / 100 }));
-  if (adj.s) obj.filters.push(new F.Saturation({ saturation: adj.s / 100 }));
+  const list = [];
+  if (adj.b) list.push(new F.Brightness({ brightness: adj.b / 100 }));
+  if (adj.c) list.push(new F.Contrast({ contrast: adj.c / 100 }));
+  if (adj.s) list.push(new F.Saturation({ saturation: adj.s / 100 }));
+  if (adj.hue) list.push(new F.HueRotation({ rotation: (adj.hue * Math.PI) / 180 }));
+  if (adj.exp || adj.temp) list.push(new F.ColorMatrix({ matrix: adjMatrix(adj) }));
+  if (adj.bw) list.push(new F.Grayscale());
+  if (adj.blur > 0) list.push(new F.Blur({ blur: (adj.blur / 100) * 1.2 }));
+  obj.filters = list;
   obj.applyFilters();
-  canvas.requestRenderAll();
+  obj.dirty = true;
+  if (obj.canvas) obj.canvas.requestRenderAll();
+}
+
+// Dragging a slider fires many times a second; the filters are rebuilt once per frame.
+let adjFrame = null;
+let adjQueued = null;
+function applyImageFiltersSoon(obj) {
+  adjQueued = obj;
+  if (adjFrame) return;
+  adjFrame = requestAnimationFrame(() => {
+    adjFrame = null;
+    const target = adjQueued;
+    adjQueued = null;
+    if (target && target.canvas) applyImageFilters(target);
+  });
 }
 
 function applyMask(obj, kind) {
@@ -1289,10 +1344,17 @@ function applyMask(obj, kind) {
     clip = new fabric.Polygon(pts, { left: cx, top: cy, originX: 'center', originY: 'center' });
   }
   if (!clip) return;
-  clip.absolutePositioned = true;
-  obj.clipPath = clip;
+  clip.set({ absolutePositioned: false, fill: '#000', stroke: null, strokeWidth: 0, opacity: 1, selectable: false, evented: false });
+  const m = fabric.util.multiplyTransformMatrices(
+    fabric.util.invertTransform(obj.calcTransformMatrix()),
+    clip.calcTransformMatrix(),
+  );
+  fabric.util.applyTransformToObject(clip, m);
+  clip.setCoords();
+  setClip(obj, clip);
   canvas.requestRenderAll();
   pushHistory();
+  scheduleSave();
 }
 
 function maskStarPoints(spikes, outerR, innerR) {
@@ -1378,6 +1440,35 @@ function endCrop() {
 // "قص الإطار": the drawn shape becomes a transparent hole and the frame around it
 // stays. It is a clip path on the object, so the pixels are never touched, the hole
 // moves and scales with the object, and it is saved with the page.
+// Every crop adds up. A new clip is nested inside the one the element already has, so
+// cutting one side never brings back a side removed before. Both clips live in the
+// element's own space, so the older one is moved into the newer one's space first.
+function adoptClip(host, child) {
+  const m = fabric.util.multiplyTransformMatrices(
+    fabric.util.invertTransform(host.calcTransformMatrix()),
+    child.calcTransformMatrix(),
+  );
+  fabric.util.applyTransformToObject(child, m);
+  child.set({ absolutePositioned: false, selectable: false, evented: false });
+  child.setCoords();
+  return child;
+}
+
+function setClip(obj, clip) {
+  const old = obj.clipPath;
+  if (!old) { obj.clipPath = clip; return clip; }
+  // An inverted clip (frame cut) has to sit inside a normal one: it cuts a hole out of
+  // the crop that is already there instead of replacing it.
+  if (clip.inverted && !old.inverted) {
+    old.clipPath = adoptClip(old, clip);
+    obj.clipPath = old;
+  } else {
+    clip.clipPath = adoptClip(clip, old);
+    obj.clipPath = clip;
+  }
+  return obj.clipPath;
+}
+
 function applyFrameCut(obj, shape) {
   shape.clone((clip) => {
     clip.set({
@@ -1393,7 +1484,7 @@ function applyFrameCut(obj, shape) {
     );
     fabric.util.applyTransformToObject(clip, m);
     clip.setCoords();
-    obj.clipPath = clip;
+    setClip(obj, clip);
     obj._frameCut = true;
     obj.dirty = true;
     endCrop();
@@ -1420,7 +1511,7 @@ function applyClipCrop(obj, box) {
     );
     fabric.util.applyTransformToObject(clip, m);
     clip.setCoords();
-    obj.clipPath = clip;
+    setClip(obj, clip);
     obj._clipCrop = true;
     obj._frameCut = false;
     obj.dirty = true;
@@ -1603,7 +1694,7 @@ async function restoreOriginal(obj) {
   fabric.Image.fromURL(src, (img) => {
     replaceImagePixels(obj, img._element || img.getElement(), src);
     if (obj._origAsset) { obj._assetId = obj._origAsset; obj.__pixelsSrc = null; obj._assetIdFor = null; }
-    obj._adj = { b: 0, c: 0, s: 0 };
+    obj._adj = Object.assign({}, ADJ_DEFAULTS);
     obj.filters = [];
     obj.clipPath = null;
     obj._frameCut = false;
@@ -1686,30 +1777,77 @@ function commonToolsPanel(panel, obj, single) {
   panel.appendChild(propRow(L('أدوات العنصر', 'Element tools'), flip));
 }
 
-function imagePropsPanel(panel, obj) {
-  panel.appendChild(propRow(t('adjustments'), (() => {
-    const wrap = document.createElement('div');
-    wrap.className = 'adj-sliders';
-    const adj = imageAdj(obj);
-    [['brightness', 'b'], ['contrast', 'c'], ['saturation', 's']].forEach(([key, field]) => {
-      const row = document.createElement('label');
-      row.className = 'adj-row';
-      const name = document.createElement('span');
-      name.textContent = t(key);
-      const input = document.createElement('input');
-      input.type = 'range';
-      input.min = -100;
-      input.max = 100;
-      input.value = adj[field];
-      input.dataset.adj = field;
-      input.addEventListener('input', () => { adj[field] = Number(input.value); applyImageFilters(obj); });
-      input.addEventListener('change', () => { pushHistory(); scheduleSave(); });
-      row.appendChild(name);
-      row.appendChild(input);
-      wrap.appendChild(row);
+function imageAdjustGroup(obj) {
+  const group = document.createElement('div');
+  group.className = 'prop-group';
+  const head = document.createElement('div');
+  head.className = 'prop-label adj-head';
+  const title = document.createElement('span');
+  title.textContent = t('adjustments');
+  const reset = document.createElement('button');
+  reset.type = 'button';
+  reset.className = 'adj-reset';
+  reset.textContent = L('إعادة ضبط', 'Reset');
+  reset.title = L('يرجّع الصورة زي ما كانت', 'Back to the original picture');
+  reset.addEventListener('click', () => {
+    obj._adj = Object.assign({}, ADJ_DEFAULTS);
+    applyImageFilters(obj);
+    pushHistory();
+    scheduleSave();
+    syncProps();
+    toast(L('الصورة رجعت زي ما كانت', 'Adjustments cleared'));
+  });
+  head.append(title, reset);
+  group.appendChild(head);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'adj-sliders';
+  const adj = imageAdj(obj);
+  ADJ_ROWS.forEach(([key, ar, en, min, max]) => {
+    const row = document.createElement('label');
+    row.className = 'adj-row';
+    const name = document.createElement('span');
+    name.textContent = L(ar, en);
+    const input = document.createElement('input');
+    input.type = 'range';
+    input.min = min;
+    input.max = max;
+    input.step = 1;
+    input.value = adj[key];
+    input.dataset.adj = key;
+    const value = document.createElement('b');
+    value.className = 'adj-val';
+    value.textContent = adj[key];
+    input.addEventListener('input', () => {
+      adj[key] = Number(input.value);
+      value.textContent = input.value;
+      applyImageFiltersSoon(obj);
     });
-    return wrap;
-  })()));
+    input.addEventListener('change', () => {
+      applyImageFilters(obj);
+      pushHistory();
+      scheduleSave();
+    });
+    row.append(name, input, value);
+    wrap.appendChild(row);
+  });
+  group.appendChild(wrap);
+
+  const chips = document.createElement('div');
+  chips.className = 'prop-btns adj-chips';
+  chips.appendChild(miniBtn(L('أبيض وأسود', 'Black & white'), () => {
+    adj.bw = adj.bw ? 0 : 1;
+    applyImageFilters(obj);
+    pushHistory();
+    scheduleSave();
+    syncProps();
+  }, Boolean(adj.bw), L('يحوّل الصورة لأبيض وأسود', 'Turns the picture black and white')));
+  group.appendChild(chips);
+  return group;
+}
+
+function imagePropsPanel(panel, obj) {
+  panel.appendChild(imageAdjustGroup(obj));
 
   panel.appendChild(propRow(t('masks'), (() => {
     const wrap = document.createElement('div');
@@ -3627,9 +3765,10 @@ async function init() {
 
   const { w, h } = pagePx();
   // big round handles that sit outside the object, easy to grab with a finger
+  const brand = brandColor('--brand', '#82138C');
   fabric.Object.prototype.set({
     cornerSize: 22, touchCornerSize: 48, cornerStyle: 'circle', transparentCorners: false,
-    cornerColor: '#7c5cbf', cornerStrokeColor: '#ffffff', borderColor: '#7c5cbf',
+    cornerColor: brand, cornerStrokeColor: '#ffffff', borderColor: brand,
     borderScaleFactor: 2, padding: 8,
   });
   patchImageSerialization();
@@ -3658,6 +3797,8 @@ async function init() {
   extrasBar();
   setupToolColumn();
   watchSubButton();
+  tashkeelSetup();
+  pdfTextImportSetup();
   window.addEventListener('resize', () => { /* keep current zoom on rotate */ });
 }
 
@@ -4102,3 +4243,525 @@ initAI({
   defaultFont: DEFAULT_FONT,
   addCoverPage: addCoverPageFromDataUrl,
 });
+
+
+// ---------- tashkeel keyboard (Arabic diacritics) ----------
+// A docked panel of harakat. A tap writes the mark right after the letter the caret sits
+// on, or at the end of the selected text box when nothing is being edited. The buttons
+// never take the focus away from fabric's hidden textarea, so typing carries on after a
+// mark, and the panel remembers whether it was open and where it was dragged to.
+
+const TK_OPEN_KEY = 'gl_tk_open';
+const TK_POS_KEY = 'gl_tk_pos';
+const TK_TAIL_RE = /[\u064B-\u0652\u0653-\u0655\u0670]+$/;
+const TK_KEYS = [
+  { mark: '\u064E', name: 'فتحة' },
+  { mark: '\u064F', name: 'ضمة' },
+  { mark: '\u0650', name: 'كسرة' },
+  { mark: '\u0652', name: 'سكون' },
+  { mark: '\u064B', name: 'تنوين فتح' },
+  { mark: '\u064C', name: 'تنوين ضم' },
+  { mark: '\u064D', name: 'تنوين كسر' },
+  { mark: '\u0651', name: 'شدة' },
+  { mark: '\u0651\u064E', name: 'شدة وفتحة' },
+  { mark: '\u0651\u064F', name: 'شدة وضمة' },
+  { mark: '\u0651\u0650', name: 'شدة وكسرة' },
+  { mark: '\u0640', name: 'تطويل' },
+];
+
+let tkPanel = null;
+let tkHead = null;
+let tkOpen = false;
+let tkDrag = null;
+
+function tashkeelSetup() {
+  if (tkPanel) return;
+  const bar = document.querySelector('.editor-toolbar');
+  if (bar && !document.getElementById('btn-tashkeel')) {
+    const btn = document.createElement('button');
+    btn.className = 'icon-btn';
+    btn.id = 'btn-tashkeel';
+    btn.type = 'button';
+    btn.title = L('التشكيل — حركات الحروف', 'Tashkeel — Arabic marks');
+    btn.setAttribute('aria-label', btn.title);
+    btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="2.6" y="6.6" width="18.8" height="12.4" rx="2.4"/><path d="M6.4 10.7h1.2M9.8 10.7h1.2M13.2 10.7h1.2M16.6 10.7h1.2M6.4 14h1.2M9.8 14h1.2M13.2 14h1.2M16.6 14h1.2M8.4 16.7h7.2"/></svg>';
+    btn.addEventListener('click', () => tkShow(!tkOpen));
+    const textTool = bar.querySelector('.tool[data-tool="text"]');
+    const anchor = textTool && textTool.closest('.tool-pop-anchor');
+    if (anchor && anchor.parentNode === bar) bar.insertBefore(btn, anchor.nextSibling);
+    else bar.appendChild(btn);
+  }
+  const pop = document.getElementById('pop-text');
+  if (pop && !pop.querySelector('[data-tk-open]')) {
+    const divider = document.createElement('span');
+    divider.className = 'pop-divider';
+    divider.textContent = L('تشكيل الحروف', 'Arabic marks');
+    const quick = document.createElement('button');
+    quick.type = 'button';
+    quick.dataset.tkOpen = '1';
+    quick.innerHTML = '<b class="tk-quick-glyph">بَ</b> <span>' + L('كيبورد التشكيل', 'Tashkeel keyboard') + '</span>';
+    quick.addEventListener('click', () => { pop.hidden = true; tkShow(true); });
+    pop.appendChild(divider);
+    pop.appendChild(quick);
+  }
+  buildTkPanel();
+  let wasOpen = '0';
+  try { wasOpen = localStorage.getItem(TK_OPEN_KEY) || '0'; } catch (error) { /* private mode */ }
+  if (wasOpen === '1') tkShow(true);
+  window.addEventListener('resize', () => { if (tkOpen) tkPlace(); });
+}
+
+function buildTkPanel() {
+  const panel = document.createElement('div');
+  panel.className = 'tk-panel';
+  panel.id = 'tk-panel';
+  panel.hidden = true;
+  panel.setAttribute('role', 'toolbar');
+  panel.setAttribute('aria-label', L('كيبورد التشكيل', 'Tashkeel keyboard'));
+
+  const head = document.createElement('div');
+  head.className = 'tk-head';
+  head.id = 'tk-head';
+  const title = document.createElement('span');
+  title.className = 'tk-title';
+  title.textContent = L('التشكيل', 'Tashkeel');
+  const hint = document.createElement('span');
+  hint.className = 'tk-hint';
+  hint.textContent = L('حطي المؤشر بعد الحرف، وبعدين دوسي على الحركة', 'Caret after the letter, then tap a mark');
+  const close = document.createElement('button');
+  close.className = 'tk-close';
+  close.type = 'button';
+  close.title = L('قفل كيبورد التشكيل', 'Close the tashkeel keyboard');
+  close.textContent = '✕';
+  close.addEventListener('click', () => tkShow(false));
+  head.append(title, hint, close);
+  panel.appendChild(head);
+
+  const grid = document.createElement('div');
+  grid.className = 'tk-grid';
+  TK_KEYS.forEach((key) => {
+    const b = document.createElement('button');
+    b.className = 'tk-key';
+    b.type = 'button';
+    b.dataset.mark = key.mark;
+    b.title = key.name;
+    const glyph = document.createElement('span');
+    glyph.className = 'tk-mark';
+    glyph.textContent = key.mark === '\u0640' ? 'ـ' : 'ب' + key.mark;
+    const name = document.createElement('span');
+    name.className = 'tk-name';
+    name.textContent = key.name;
+    b.append(glyph, name);
+    tkPress(b, () => tkInsert(key.mark, b));
+    grid.appendChild(b);
+  });
+  const del = document.createElement('button');
+  del.className = 'tk-key tk-del';
+  del.type = 'button';
+  del.title = L('حذف الحركة', 'Remove the mark');
+  del.innerHTML = '<span class="tk-mark">⌫</span><span class="tk-name">' + L('حذف الحركة', 'Remove mark') + '</span>';
+  tkPress(del, () => tkRemoveMark(del));
+  grid.appendChild(del);
+  panel.appendChild(grid);
+  document.body.appendChild(panel);
+
+  head.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('.tk-close')) return;
+    const rect = panel.getBoundingClientRect();
+    tkDrag = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
+    try { head.setPointerCapture(e.pointerId); } catch (error) { /* ignore */ }
+    e.preventDefault();
+  });
+  head.addEventListener('pointermove', (e) => {
+    if (!tkDrag) return;
+    tkMoveTo(e.clientX - tkDrag.dx, e.clientY - tkDrag.dy);
+  });
+  const stopDrag = (e) => {
+    if (!tkDrag) return;
+    tkDrag = null;
+    try { head.releasePointerCapture(e.pointerId); } catch (error) { /* ignore */ }
+    tkSavePos();
+  };
+  head.addEventListener('pointerup', stopDrag);
+  head.addEventListener('pointercancel', stopDrag);
+
+  tkPanel = panel;
+  tkHead = head;
+}
+
+// A mark button acts on pointerdown and cancels the default, which is what keeps the
+// caret (and the phone keyboard) inside the text box being edited.
+function tkPress(btn, action) {
+  let lastPointer = 0;
+  btn.addEventListener('pointerdown', (e) => {
+    lastPointer = Date.now();
+    e.preventDefault();
+    e.stopPropagation();
+    action();
+  });
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    if (Date.now() - lastPointer < 900) return;
+    action();
+  });
+}
+
+function tkFlash(btn) {
+  if (!btn) return;
+  btn.classList.add('tk-hit');
+  setTimeout(() => btn.classList.remove('tk-hit'), 160);
+}
+
+function tkShow(on) {
+  if (!tkPanel) return;
+  tkOpen = Boolean(on);
+  tkPanel.hidden = !tkOpen;
+  const btn = document.getElementById('btn-tashkeel');
+  if (btn) btn.classList.toggle('active', tkOpen);
+  if (tkOpen) tkPlace();
+  try { localStorage.setItem(TK_OPEN_KEY, tkOpen ? '1' : '0'); } catch (error) { /* private mode */ }
+}
+
+function tkSavedPos() {
+  try {
+    const raw = localStorage.getItem(TK_POS_KEY);
+    if (!raw) return null;
+    const pos = JSON.parse(raw);
+    if (pos && typeof pos.left === 'number' && typeof pos.top === 'number') return pos;
+  } catch (error) { /* private mode */ }
+  return null;
+}
+
+function tkPlace() {
+  if (!tkPanel) return;
+  const saved = tkSavedPos();
+  if (saved) { tkMoveTo(saved.left, saved.top); return; }
+  const pagesBar = document.getElementById('pages-bar');
+  const barH = pagesBar ? pagesBar.getBoundingClientRect().height : 90;
+  const w = tkPanel.offsetWidth || 380;
+  const h = tkPanel.offsetHeight || 300;
+  tkMoveTo(window.innerWidth - w - 16, window.innerHeight - h - barH - 16);
+}
+
+function tkMoveTo(left, top) {
+  if (!tkPanel) return;
+  const w = tkPanel.offsetWidth || 360;
+  const h = tkPanel.offsetHeight || 280;
+  const maxLeft = Math.max(6, window.innerWidth - w - 6);
+  const maxTop = Math.max(6, window.innerHeight - h - 6);
+  tkPanel.style.left = Math.min(Math.max(6, left), maxLeft) + 'px';
+  tkPanel.style.top = Math.min(Math.max(6, top), maxTop) + 'px';
+}
+
+function tkSavePos() {
+  if (!tkPanel) return;
+  try {
+    localStorage.setItem(TK_POS_KEY, JSON.stringify({
+      left: parseInt(tkPanel.style.left, 10) || 0,
+      top: parseInt(tkPanel.style.top, 10) || 0,
+    }));
+  } catch (error) { /* private mode */ }
+}
+
+function tkTextTarget() {
+  if (!canvas) return null;
+  const isText = (o) => Boolean(o) && (o.type === 'i-text' || o.type === 'textbox' || o.type === 'text');
+  const active = canvas.getActiveObject();
+  if (!active) return null;
+  if (isText(active)) return active;
+  if (active.type === 'group' && active.getObjects) {
+    const texts = active.getObjects().filter(isText);
+    if (texts.length === 1) return texts[0];
+  }
+  return null;
+}
+
+// Where the mark goes, as a plain string offset. Editing uses the caret; otherwise the
+// end of the text box.
+function tkCaret(obj) {
+  const text = obj.text || '';
+  if (!obj.isEditing) return { text, offset: text.length };
+  const graphemes = fabric.util.string.graphemeSplit(text);
+  const start = Math.min(Math.max(0, Number(obj.selectionStart) || 0), graphemes.length);
+  const end = Math.min(Math.max(start, Number(obj.selectionEnd) || 0), graphemes.length);
+  return { text, offset: graphemes.slice(0, end).join('').length };
+}
+
+function tkWrite(obj, nextText, caret) {
+  const editing = Boolean(obj.isEditing);
+  obj.set('text', nextText);
+  if (editing) {
+    const graphemes = fabric.util.string.graphemeSplit(nextText);
+    let index = 0;
+    let seen = 0;
+    for (let i = 0; i < graphemes.length; i += 1) {
+      seen += graphemes[i].length;
+      if (seen >= caret) { index = i + 1; break; }
+    }
+    obj.setSelectionStart(index);
+    obj.setSelectionEnd(index);
+    obj.initDimensions();
+    obj.setCoords();
+    const area = obj.hiddenTextarea;
+    if (area) {
+      area.value = nextText;
+      if (obj._updateTextarea) obj._updateTextarea();
+      try { area.focus(); } catch (error) { /* ignore */ }
+    }
+  } else {
+    obj.setCoords();
+  }
+  canvas.requestRenderAll();
+  canvas.fire('text:changed', { target: obj });
+  scheduleSave();
+}
+
+function tkInsert(mark, btn) {
+  const obj = tkTextTarget();
+  if (!obj) {
+    toast(L('اختاري مربع نص الأول، وبعدين دوسي على الحركة', 'Select a text box first, then tap a mark'), true);
+    return;
+  }
+  const { text, offset } = tkCaret(obj);
+  if (!text) {
+    toast(L('مربع النص فاضي — اكتبي كلمة الأول', 'This text box is empty — type a word first'), true);
+    return;
+  }
+  const before = text[offset - 1];
+  if (!before || /\s/.test(before)) {
+    toast(L('حطي المؤشر بعد الحرف اللي عايزة تشكيليه', 'Put the caret right after the letter'), true);
+    return;
+  }
+  let at = offset;
+  let carry = '';
+  const tail = text.slice(0, at).match(/([\u064B-\u0652])$/);
+  if (tail) {
+    const oldMark = tail[1];
+    const oldShadda = oldMark === '\u0651';
+    const newShadda = mark.charAt(0) === '\u0651';
+    if (newShadda && !oldShadda) {
+      // شدة بعد حركة: الحركة تروح بعد الشدة
+      at -= 1;
+      carry = mark.length > 1 ? '' : oldMark;
+    } else if (!newShadda && !oldShadda) {
+      // حركة جديدة على نفس الحرف بتحل محل القديمة
+      at -= 1;
+    }
+  }
+  tkWrite(obj, text.slice(0, at) + mark + carry + text.slice(offset), at + mark.length + carry.length);
+  tkFlash(btn);
+}
+
+function tkRemoveMark(btn) {
+  const obj = tkTextTarget();
+  if (!obj) {
+    toast(L('اختاري مربع نص الأول', 'Select a text box first'), true);
+    return;
+  }
+  const { text, offset } = tkCaret(obj);
+  const tail = text.slice(0, offset).match(TK_TAIL_RE);
+  if (!tail) {
+    toast(L('مفيش حركة على الحرف اللي قبل المؤشر', 'There is no mark right before the caret'), true);
+    return;
+  }
+  const at = offset - tail[0].length;
+  tkWrite(obj, text.slice(0, at) + text.slice(offset), at);
+  tkFlash(btn);
+}
+
+
+// ---------- PDF import: editable text instead of a flat picture ----------
+// The picker still lists the pages; this asks what to do with them. "Text" runs the
+// page through pdf.js and turns every line into a text box in its own place, so the
+// wording, font and size can be edited. A scanned page has no text layer at all, and
+// says so instead of dropping an empty page into the book.
+
+function pdfTextImportSetup() {
+  const btn = document.getElementById('btn-import-pdf-pages');
+  if (!btn || btn.dataset.pdfMode === '1') return;
+  // A clone drops the old handler, so the choice comes before anything is imported.
+  const fresh = btn.cloneNode(true);
+  fresh.dataset.pdfMode = '1';
+  fresh.title = L('إضافة صفحات من PDF — نص قابل للتعديل أو صورة', 'Add pages from a PDF — editable text or a picture');
+  btn.replaceWith(fresh);
+  fresh.addEventListener('click', () => {
+    pdfImportFlow().catch((error) => {
+      console.error(error);
+      toast(t('importFailed'), true);
+    });
+  });
+}
+
+function pdfImportMode() {
+  return new Promise((resolve) => {
+    const back = document.createElement('div');
+    back.className = 'dialog-backdrop';
+    back.innerHTML = '<div class="dialog"><h2>' + L('استيراد PDF', 'Import a PDF') + '</h2>'
+      + '<p class="dialog-sub">' + L('الصفحات تيجي كنص تقدري تعدليه، ولا صورة زي ما هي؟', 'Editable text, or the page exactly as it looks?') + '</p>'
+      + '<div class="pdf-tools-list">'
+      + '<button type="button" class="pdf-tool-option" id="pdf-mode-text"><b>' + L('نص قابل للتعديل', 'Editable text') + '</b>'
+      + '<span>' + L('كل سطر يتحول لعنصر نص في مكانه — تغيّري الكلام والخط والمقاس', 'Every line becomes a text box in place — wording, font and size are yours') + '</span></button>'
+      + '<button type="button" class="pdf-tool-option" id="pdf-mode-image"><b>' + L('استيراد كصورة', 'Import as a picture') + '</b>'
+      + '<span>' + L('الصفحة تتسجل زي ما هي — أحسن لو التنسيق أهم من التعديل', 'The page stays as it looks — best when the layout matters more') + '</span></button>'
+      + '</div>'
+      + '<div class="dialog-actions"><button type="button" class="btn btn-ghost" id="pdf-mode-cancel">' + L('إلغاء', 'Cancel') + '</button></div></div>';
+    document.body.appendChild(back);
+    const done = (value) => { back.remove(); resolve(value); };
+    back.querySelector('#pdf-mode-text').addEventListener('click', () => done('text'));
+    back.querySelector('#pdf-mode-image').addEventListener('click', () => done('image'));
+    back.querySelector('#pdf-mode-cancel').addEventListener('click', () => done(null));
+    back.addEventListener('click', (e) => { if (e.target === back) done(null); });
+  });
+}
+
+async function pdfImportFlow() {
+  const picked = await pickPdfPages();
+  if (!picked) return;
+  const mode = await pdfImportMode();
+  if (!mode) return;
+  await saveNow();
+  toast(t('importingPages'));
+  const empty = [];
+  let made = 0;
+  let last = null;
+  for (const n of picked.selected) {
+    if (mode === 'image') {
+      // The page lands as a normal picture on the page — selectable, movable, croppable,
+      // and it takes the same filters as any other picture.
+      const img = await renderPageImage(picked.pdf, n, 2);
+      const page = await addPage(projectId);
+      await loadPage(page);
+      await addPictureToPage(img.dataUrl);
+      page.thumb = await smallThumb(img.dataUrl);
+      await saveNow();
+      last = page;
+      made += 1;
+    } else {
+      const page = await addPage(projectId);
+      await loadPage(page);
+      const lines = await pdfTextToCanvas(picked.pdf, n);
+      if (!lines) {
+        await deletePage(page.id);
+        empty.push(n);
+        continue;
+      }
+      await saveNow();
+      last = page;
+      made += 1;
+    }
+  }
+  await updateProject(projectId, {});
+  await refreshProjectSize(projectId);
+  pages = await getPageList(projectId);
+  if (last) await loadPage(last);
+  if (made) toast(t('importDone'));
+  if (empty.length) {
+    const list = empty.join('، ');
+    toast(L('الصفحة ' + list + ' فيها صور ممسوحة ومفيش طبقة نص تتستخرج — استورديها كصورة',
+      'Page ' + list + ' is a scan with no text layer — import it as a picture'), true);
+  }
+}
+
+function addPictureToPage(dataUrl) {
+  return new Promise((resolve) => {
+    fabric.Image.fromURL(dataUrl, (image) => {
+      const { w, h } = pagePx();
+      const scale = Math.min(w / image.width, h / image.height);
+      image.set({
+        left: (w - image.width * scale) / 2,
+        top: (h - image.height * scale) / 2,
+        scaleX: scale,
+        scaleY: scale,
+      });
+      image._origSrc = dataUrl;
+      image._assetId = queueAsset(dataUrl);
+      canvas.add(image);
+      canvas.sendToBack(image);
+      canvas.requestRenderAll();
+      resolve(image);
+    }, { crossOrigin: 'anonymous' });
+  });
+}
+
+// Arabic in a PDF often arrives as presentation forms (each letter in its joined shape).
+// NFKC turns them back into plain letters, so the text box can be edited and re-shaped.
+function normalizePdfText(value) {
+  let out = value;
+  try { out = out.normalize('NFKC'); } catch (error) { /* very old browser */ }
+  return out
+    .replace(/[ \t]+([\u064B-\u0652\u0653-\u0655\u0670])/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+async function pdfTextToCanvas(pdf, n) {
+  const pdfjs = await ensurePdfjs();
+  const page = await pdf.getPage(n);
+  const view = page.getViewport({ scale: 1 });
+  const { w } = pagePx();
+  const scale = w / view.width;
+  const content = await page.getTextContent();
+  const items = [];
+  content.items.forEach((item) => {
+    if (!item.str || !item.str.trim()) return;
+    const m = pdfjs.Util.transform(view.transform, item.transform);
+    const size = Math.hypot(m[2], m[3]) * scale;
+    items.push({
+      str: item.str,
+      x: m[4] * scale,
+      y: m[5] * scale - size,
+      size: size || 14,
+      width: (item.width || 0) * scale,
+    });
+  });
+  if (!items.length) return 0;
+  const lines = [];
+  items.forEach((item) => {
+    const line = lines.find((l) => Math.abs(l.y - item.y) < Math.max(4, item.size * 0.5));
+    if (line) { line.items.push(item); line.y = line.y * 0.7 + item.y * 0.3; }
+    else lines.push({ y: item.y, items: [item] });
+  });
+  let count = 0;
+  lines.forEach((line) => {
+    line.items.sort((a, b) => a.x - b.x);
+    const joined = line.items.map((i) => i.str).join('');
+    const arabic = /[\u0600-\u06FF]/.test(joined);
+    // A PDF places Arabic runs left to right on the page; reversing them back gives the
+    // reading order the text box needs.
+    const seq = arabic ? line.items.slice().reverse() : line.items;
+    let text = '';
+    let prev = null;
+    seq.forEach((item, index) => {
+      if (index > 0 && prev) {
+        const gap = arabic ? prev.x - (item.x + item.width) : item.x - (prev.x + prev.width);
+        if (gap > Math.max(1.5, item.size * 0.16)) text += ' ';
+      }
+      text += item.str;
+      prev = item;
+    });
+    text = normalizePdfText(text);
+    if (!text) return;
+    const left = Math.min.apply(null, line.items.map((i) => i.x));
+    const right = Math.max.apply(null, line.items.map((i) => i.x + i.width));
+    const size = Math.max(6, line.items[0].size);
+    // a roomier box keeps the line from wrapping; an Arabic line keeps its right edge
+    const boxWidth = Math.max(60, (right - left) * 1.32 + 40);
+    const obj = new fabric.Textbox(text, {
+      left: Math.max(0, arabic ? right - boxWidth : left - 2),
+      top: Math.max(0, line.y - size * 0.36),
+      width: boxWidth,
+      fontSize: size,
+      fontFamily: DEFAULT_FONT,
+      fill: '#1b1524',
+      lineHeight: 1.12,
+      direction: arabic ? 'rtl' : 'ltr',
+      textAlign: arabic ? 'right' : 'left',
+      splitByGrapheme: true,
+      name: 'نص PDF',
+    });
+    canvas.add(obj);
+    count += 1;
+  });
+  canvas.requestRenderAll();
+  return count;
+}
