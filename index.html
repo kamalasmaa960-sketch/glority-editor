@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#7c5cbf">
+<title>Glority Editor</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="app.css?v=4">
+<script src="gate.js?v=5"></script>
+</head>
+<body>
+
+<header class="dash-header">
+  <div class="dash-logo">
+    <img src="icon-192.png" alt="">
+    <span>Glority Editor</span>
+  </div>
+  <div class="dash-actions">
+    <button class="btn btn-primary" id="btn-new-book" data-i18n="newBook">كتاب جديد</button>
+    <button class="btn" id="btn-new-design" data-i18n="newDesign">تصميم جديد</button>
+    <button class="btn" id="btn-pdf-tools" data-i18n="pdfTools">أدوات PDF</button>
+    <button class="btn" id="btn-templates" data-i18n="templates">قوالب</button>
+    <button class="icon-btn" id="btn-theme" data-i18n-title="theme" title="الوضع">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>
+    </button>
+    <button class="icon-btn" id="btn-lang" title="Language" style="font-weight:800;font-size:13px;">EN</button>
+  </div>
+</header>
+
+<main class="dash-body">
+  <div class="dash-search">
+    <input type="text" id="search" data-i18n-placeholder="searchPlaceholder" placeholder="ابحثي في المشاريع...">
+  </div>
+
+  <section class="dash-section" id="section-folders">
+    <h2><span data-i18n="folders">المجلدات</span></h2>
+    <div class="folder-chips" id="folder-chips"></div>
+  </section>
+
+  <section class="dash-section" id="section-favorites" hidden>
+    <h2><span data-i18n="favorites">المفضلة</span> <span class="count" id="fav-count"></span></h2>
+    <div class="project-grid" id="fav-grid"></div>
+  </section>
+
+  <section class="dash-section">
+    <h2><span data-i18n="myProjects">مشاريعي</span> <span class="count" id="proj-count"></span></h2>
+    <div class="project-grid" id="project-grid"></div>
+    <div class="empty-state" id="empty-state" hidden></div>
+  </section>
+
+  <section class="dash-section" id="section-storage">
+    <h2><span data-i18n="storage">إدارة التخزين</span></h2>
+    <div class="storage-card" id="storage-card"></div>
+    <div class="backup-row">
+      <button class="btn" id="btn-backup-export" data-i18n="backupExport">تصدير نسخة احتياطية</button>
+      <button class="btn" id="btn-backup-import" data-i18n="backupImport">استيراد نسخة احتياطية</button>
+      <input type="file" id="backup-input" accept="application/json,.json" hidden>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div id="contact-box" class="contact-box" hidden></div>
+  <div class="designer"><a href="control" style="margin-inline-end:12px">لوحة الكنترول</a>تصميم: <b>أسماء كمال الحامدي</b> | للتواصل: <a href="tel:01040621695" dir="ltr">01040621695</a></div>
+</footer>
+
+<!-- New project dialog -->
+<div class="dialog-backdrop" id="dialog-new" hidden>
+  <div class="dialog">
+    <h2 id="dialog-new-title"></h2>
+    <p class="dialog-sub" id="dialog-new-sub"></p>
+    <div class="field">
+      <label data-i18n="projectName">اسم المشروع</label>
+      <input type="text" id="np-name">
+    </div>
+    <div class="field">
+      <label data-i18n="pageSize">مقاس الصفحة</label>
+      <select id="np-size">
+        <option value="A4">A4 (210 × 297 مم)</option>
+        <option value="A5">A5 (148 × 210 مم)</option>
+        <option value="A3">A3 (297 × 420 مم)</option>
+        <option value="Letter">Letter (216 × 279 مم)</option>
+        <option value="custom" data-i18n="custom">مخصص</option>
+      </select>
+    </div>
+    <div class="field" id="np-orientation-field">
+      <label data-i18n="orientation">الاتجاه</label>
+      <select id="np-orientation">
+        <option value="portrait" data-i18n="portrait">رأسي</option>
+        <option value="landscape" data-i18n="landscape">أفقي</option>
+      </select>
+    </div>
+    <div class="prop-row" id="np-custom-row" hidden>
+      <input type="number" id="np-width" min="30" max="1200" value="210" data-i18n-title="widthMm" title="العرض (مم)">
+      <span>×</span>
+      <input type="number" id="np-height" min="30" max="1200" value="297" data-i18n-title="heightMm" title="الارتفاع (مم)">
+      <span data-i18n="widthMm" style="font-size:12px;color:var(--ink-2)">مم</span>
+    </div>
+    <div class="dialog-actions">
+      <button class="btn btn-ghost" id="np-cancel" data-i18n="cancel">إلغاء</button>
+      <button class="btn btn-primary" id="np-create" data-i18n="create">إنشاء</button>
+    </div>
+  </div>
+</div>
+
+<!-- Confirm dialog (delete, permanent) -->
+<div class="dialog-backdrop" id="dialog-confirm" hidden>
+  <div class="dialog dialog-danger">
+    <h2 id="confirm-title"></h2>
+    <p class="dialog-sub" id="confirm-text"></p>
+    <div class="dialog-actions">
+      <button class="btn btn-ghost" id="confirm-cancel" data-i18n="cancel">إلغاء</button>
+      <button class="btn btn-danger" id="confirm-ok" data-i18n="deleteConfirm">تأكيد الحذف</button>
+    </div>
+  </div>
+</div>
+
+<!-- Prompt dialog (rename, new folder) -->
+<div class="dialog-backdrop" id="dialog-prompt" hidden>
+  <div class="dialog">
+    <h2 id="prompt-title"></h2>
+    <div class="field">
+      <input type="text" id="prompt-input">
+    </div>
+    <div class="dialog-actions">
+      <button class="btn btn-ghost" id="prompt-cancel" data-i18n="cancel">إلغاء</button>
+      <button class="btn btn-primary" id="prompt-ok" data-i18n="confirm">تأكيد</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script type="module" src="dashboard.js?v=4"></script>
+<script type="module" src="pdf-tools.js?v=4"></script>
+</body>
+</html>

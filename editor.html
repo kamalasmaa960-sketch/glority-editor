@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#7c5cbf">
+<title>Glority Editor — المحرر</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="app.css?v=4">
+<script src="gate.js?v=5"></script>
+</head>
+<body>
+
+<div class="editor-shell">
+  <div class="offline-banner" id="offline-banner" hidden></div>
+
+  <header class="editor-topbar">
+    <button class="icon-btn" id="btn-back" data-i18n-title="back" title="رجوع">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 6l6 6-6 6" id="back-arrow"/></svg>
+    </button>
+    <button class="project-title" id="project-title">...</button>
+    <span class="save-status" id="save-status"></span>
+    <span class="topbar-spacer"></span>
+    <button class="icon-btn" id="btn-undo" data-i18n-title="undo" title="تراجع">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
+    </button>
+    <button class="icon-btn" id="btn-redo" data-i18n-title="redo" title="إعادة">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg>
+    </button>
+    <button class="icon-btn" id="btn-zoom-out" data-i18n-title="zoomOut" title="تصغير">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4M8 11h6"/></svg>
+    </button>
+    <span class="zoom-label" id="zoom-label">100%</span>
+    <button class="icon-btn" id="btn-zoom-in" data-i18n-title="zoomIn" title="تكبير">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4M11 8v6M8 11h6"/></svg>
+    </button>
+    <button class="icon-btn" id="btn-export" data-i18n-title="export" title="تصدير">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0l-4-4m4 4l4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+    </button>
+    <button class="icon-btn" id="btn-panel" title="☰">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+    </button>
+  </header>
+
+  <div class="editor-main">
+    <nav class="editor-toolbar" id="toolbar">
+      <button class="icon-btn tool active" data-tool="select" data-i18n-title="select" title="تحديد">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 3l14 7-6 2-2 6z"/></svg>
+      </button>
+      <span class="tool-pop-anchor">
+        <button class="icon-btn tool" data-tool="text" data-i18n-title="text" title="نص">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 5h14M12 5v14"/></svg>
+        </button>
+        <span class="tool-pop" id="pop-text" hidden>
+          <button data-text="title"><b>H1</b> <span data-i18n="title">عنوان</span></button>
+          <button data-text="subtitle"><b>H2</b> <span data-i18n="subtitle">عنوان فرعي</span></button>
+          <button data-text="paragraph"><b>¶</b> <span data-i18n="paragraph">فقرة</span></button>
+          <button data-text="textbox"><b>T</b> <span data-i18n="textbox">مربع نص</span></button>
+        </span>
+      </span>
+      <span class="tool-pop-anchor">
+        <button class="icon-btn tool" data-tool="shapes" data-i18n-title="shapes" title="أشكال">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="8" rx="1"/><circle cx="16" cy="16" r="5"/><path d="M8 14l5 7H3z"/></svg>
+        </button>
+        <span class="tool-pop" id="pop-shapes" hidden>
+          <button data-shape="rect">▭ <span data-i18n="rect">مستطيل</span></button>
+          <button data-shape="square">▢ <span data-i18n="square">مربع</span></button>
+          <button data-shape="circle">◯ <span data-i18n="circle">دائرة</span></button>
+          <button data-shape="ellipse">⬭ <span data-i18n="ellipse">بيضاوي</span></button>
+          <button data-shape="triangle">△ <span data-i18n="triangle">مثلث</span></button>
+          <button data-shape="line">╱ <span data-i18n="line">خط</span></button>
+          <button data-shape="arrow">→ <span data-i18n="arrow">سهم</span></button>
+          <button data-shape="diamond">◇ <span data-i18n="diamond">معين</span></button>
+          <button data-shape="star">☆ <span data-i18n="star">نجمة</span></button>
+          <span class="pop-divider" data-i18n="moreShapes">أشكال إضافية</span>
+          <button data-shape="roundRect">▢ <span>حواف دائرية</span></button>
+          <button data-shape="pentagon">⬠ <span>خماسي</span></button>
+          <button data-shape="hexagon">⬡ <span>سداسي</span></button>
+          <button data-shape="chevron">❯ <span>شيفرون</span></button>
+          <button data-shape="cloud">☁ <span>سحابة</span></button>
+          <button data-shape="heart">♥ <span>قلب</span></button>
+          <button data-shape="speech">💬 <span>فقاعة كلام</span></button>
+          <button data-shape="star6">✶ <span>نجمة سداسية</span></button>
+          <button data-shape="plus">✚ <span>زائد</span></button>
+          <button data-shape="ring">◎ <span>حلقة</span></button>
+          <button data-shape="lightning">⚡ <span>برق</span></button>
+          <button data-shape="halfCircle">◠ <span>نصف دائرة</span></button>
+          <span class="pop-divider">أشكال مجسّمة</span>
+          <button id="btn-3d">🧊 <span>مكعب وكرة وأشكال 3D</span></button>
+        </span>
+      </span>
+      <span class="tool-pop-anchor">
+        <button class="icon-btn tool" data-tool="insert" data-i18n-title="insert" title="إدراج">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 8v8M8 12h8"/></svg>
+        </button>
+        <span class="tool-pop" id="pop-insert" hidden>
+          <button data-insert="equation">√x <span data-i18n="equation">معادلة</span></button>
+          <button data-insert="table">▦ <span data-i18n="table">جدول</span></button>
+          <button data-insert="chart">📊 <span data-i18n="chart">رسم بياني</span></button>
+          <button data-insert="icons">★ <span data-i18n="icons">أيقونات وشعارات</span></button>
+        </span>
+      </span>
+      <button class="icon-btn tool" data-tool="image" data-i18n-title="image" title="صورة">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M4 18l5-5 4 4 3-3 4 4"/></svg>
+      </button>
+      <input type="file" id="img-input" accept="image/*" hidden>
+      <button class="icon-btn tool" data-tool="draw" data-i18n-title="draw" title="رسم">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20c4-1 5-2 8-6l6-9a2.1 2.1 0 0 1 3 3l-9 6c-4 3-5 4-8 6z"/></svg>
+      </button>
+      <button class="icon-btn" id="btn-ai" title="الذكاء الاصطناعي"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/></svg></button>
+      <button class="icon-btn tool" data-tool="eraser" data-i18n-title="eraser" title="ممحاة">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 21l-4-4 10-10 4 4-7 7H9z"/><path d="M13 7l4 4"/><path d="M9 21h12"/></svg>
+      </button>
+    </nav>
+
+    <main class="canvas-area" id="canvas-area">
+      <div class="canvas-stage">
+        <div class="canvas-frame" id="canvas-frame">
+          <canvas id="canvas"></canvas>
+        </div>
+      </div>
+    </main>
+
+    <aside class="editor-panel" id="editor-panel">
+      <div class="panel-tabs">
+        <button id="tab-props" class="active" data-i18n="properties">خصائص</button>
+        <button id="tab-layers" data-i18n="layers">طبقات</button>
+      </div>
+      <div class="panel-body" id="panel-props"></div>
+      <div class="panel-body" id="panel-layers" hidden>
+        <div class="layers-list" id="layers-list"></div>
+        <div class="prop-empty" id="layers-empty" data-i18n="emptyLayers" hidden>الصفحة فاضية.</div>
+      </div>
+    </aside>
+  </div>
+
+  <footer class="editor-pages" id="pages-bar">
+    <button class="add-page-btn pdf-page-btn" id="btn-import-pdf-pages" data-i18n-title="addPdfPages" title="إضافة صفحات من PDF">PDF+</button>
+    <button class="add-page-btn pdf-page-btn" id="btn-covers" title="أغلفة جاهزة">غلاف</button>
+    <button class="add-page-btn" id="btn-add-page" data-i18n-title="addPage" title="إضافة صفحة">+</button>
+  </footer>
+</div>
+
+<!-- Export dialog -->
+<div class="dialog-backdrop" id="dialog-export" hidden>
+  <div class="dialog">
+    <h2 data-i18n="exportTitle">تصدير الصفحات</h2>
+    <p class="dialog-sub"></p>
+    <div class="field">
+      <label data-i18n="exportScope">النطاق</label>
+      <select id="ex-scope">
+        <option value="current" data-i18n="currentPage">الصفحة الحالية</option>
+        <option value="all" data-i18n="allPages">كل الصفحات</option>
+        <option value="range" data-i18n="rangePages">تحديد صفحات</option>
+      </select>
+    </div>
+    <div class="field" id="ex-range-field" hidden>
+      <label data-i18n="pageRange">الصفحات (مثال: 1-3,5)</label>
+      <input type="text" id="ex-range" inputmode="numeric" placeholder="1-3,5" dir="ltr">
+    </div>
+    <div class="field">
+      <label data-i18n="format">الصيغة</label>
+      <select id="ex-format">
+        <option value="png">PNG</option>
+        <option value="jpg">JPG</option>
+        <option value="pdf">PDF</option>
+      </select>
+    </div>
+    <div class="field" id="ex-quality-field" hidden>
+      <label data-i18n="quality">الجودة</label>
+      <select id="ex-quality">
+        <option value="0.92">عالية</option>
+        <option value="0.75">وسط</option>
+        <option value="0.5">صغيرة</option>
+      </select>
+    </div>
+    <div class="dialog-actions">
+      <button class="btn btn-ghost" id="ex-cancel" data-i18n="cancel">إلغاء</button>
+      <button class="btn btn-primary" id="ex-go" data-i18n="doExport">تصدير</button>
+    </div>
+  </div>
+</div>
+
+<!-- Confirm dialog -->
+<div class="dialog-backdrop" id="dialog-confirm" hidden>
+  <div class="dialog dialog-danger">
+    <h2 id="confirm-title"></h2>
+    <p class="dialog-sub" id="confirm-text"></p>
+    <div class="dialog-actions">
+      <button class="btn btn-ghost" id="confirm-cancel" data-i18n="cancel">إلغاء</button>
+      <button class="btn btn-danger" id="confirm-ok" data-i18n="deleteConfirm">تأكيد الحذف</button>
+    </div>
+  </div>
+</div>
+
+<!-- Prompt dialog -->
+<div class="dialog-backdrop" id="dialog-prompt" hidden>
+  <div class="dialog">
+    <h2 id="prompt-title"></h2>
+    <div class="field"><input type="text" id="prompt-input"></div>
+    <div class="dialog-actions">
+      <button class="btn btn-ghost" id="prompt-cancel" data-i18n="cancel">إلغاء</button>
+      <button class="btn btn-primary" id="prompt-ok" data-i18n="confirm">تأكيد</button>
+    </div>
+  </div>
+</div>
+
+<div class="crop-bar" id="crop-bar" hidden>
+  <span class="crop-bar-hint" id="crop-bar-hint"></span>
+  <button class="btn btn-primary" id="crop-ok"></button>
+  <button class="btn btn-ghost" id="crop-cancel"></button>
+</div>
+
+<div id="toast"></div>
+
+<link rel="preload" href="fabric.min.js" as="script">
+<link rel="preload" href="editor.js?v=5" as="script" crossorigin>
+<link rel="preload" href="Cairo.ttf" as="font" type="font/ttf" crossorigin>
+<script src="fabric.min.js"></script>
+<script type="module" src="editor.js?v=5"></script>
+</body>
+</html>
