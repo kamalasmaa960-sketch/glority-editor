@@ -993,3 +993,147 @@ button:disabled { opacity: 0.45; cursor: default; }
   .tk-key { min-height: 56px; }
   .tk-key .tk-mark { font-size: 22px; }
 }
+
+/* ---------- organic chemistry keyboard ---------- */
+/* Same frame as the tashkeel panel: a floating card the user can drag by its header, so
+   it never squeezes the page it is drawing on. */
+.chem-panel {
+  position: fixed;
+  z-index: 96;
+  width: min(430px, 94vw);
+  background: var(--surface);
+  border: 1.5px solid var(--brand-light);
+  border-radius: 16px;
+  box-shadow: var(--shadow-lg);
+  direction: rtl;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.chem-panel[hidden] { display: none; }
+.chem-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--grad);
+  color: #fff;
+  border-radius: 14px 14px 0 0;
+  cursor: grab;
+  touch-action: none;
+}
+.chem-head:active { cursor: grabbing; }
+.chem-title { font-weight: 800; font-size: 15px; white-space: nowrap; }
+.chem-hint { flex: 1; font-size: 11px; line-height: 1.35; opacity: 0.92; }
+.chem-close {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.chem-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 8px 0; }
+.chem-tab {
+  flex: 1 1 auto;
+  min-width: 58px;
+  min-height: 38px;
+  padding: 4px 6px;
+  border-radius: 10px;
+  border: 1.5px solid var(--hairline);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  touch-action: manipulation;
+}
+.chem-tab.active { background: var(--brand); border-color: var(--brand-dark); color: #fff; }
+.chem-body {
+  padding: 8px;
+  max-height: min(48vh, 430px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.chem-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.chem-key {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 66px;
+  padding: 5px 3px;
+  border: 1.5px solid var(--hairline);
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: inherit;
+  touch-action: manipulation;
+  transition: background 0.12s, border-color 0.12s;
+}
+.chem-prev { display: flex; align-items: center; justify-content: center; height: 34px; }
+.chem-prev svg { display: block; }
+.chem-prev-text { font-size: 19px; font-weight: 700; letter-spacing: 0.2px; white-space: nowrap; }
+.chem-name { font-size: 11px; font-weight: 700; color: var(--ink-2); line-height: 1.25; text-align: center; }
+.chem-key:active,
+.chem-key.chem-hit { background: var(--brand); border-color: var(--brand-dark); }
+.chem-key:active .chem-name,
+.chem-key.chem-hit .chem-name { color: #fff; }
+
+@media (max-width: 700px) {
+  .chem-grid { gap: 5px; }
+  .chem-key { min-height: 60px; }
+  .chem-prev-text { font-size: 17px; }
+}
+
+/* ---------- text that runs past the bottom of the page ---------- */
+/* Sits at the top of the properties panel, so the warning is readable without covering
+   the page or the text being typed. */
+.overflow-note {
+  margin: 0 0 12px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid #f0cf8e;
+  background: #fff8e8;
+  color: #7a5100;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.7;
+  text-align: start;
+}
+/* ---------- picture library: search + categories (v8) ---------- */
+.pic-search {
+  width: 100%; min-height: 40px; padding: 0 10px;
+  border-radius: 9px; border: 1.5px solid var(--hairline);
+  background: var(--surface-2); color: var(--ink);
+  font-family: inherit; font-size: 13px;
+  -webkit-appearance: none; appearance: none;
+}
+.pic-search:focus { outline: none; border-color: var(--purple); background: #fff; }
+.pic-dock-bar-2 { padding-top: 6px; }
+.pic-tabs {
+  flex: 0 0 auto;
+  display: flex; flex-wrap: wrap; gap: 6px;
+  padding: 8px 10px; border-bottom: 1px solid var(--hairline);
+}
+.pic-tab {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px;
+  min-height: 36px; padding: 0 10px; border-radius: 999px;
+  border: 1.5px solid var(--hairline); background: var(--surface-2); color: var(--ink);
+  font-family: inherit; font-size: 12.5px; font-weight: 700;
+  cursor: pointer; touch-action: manipulation;
+}
+.pic-tab.on { background: var(--purple); border-color: var(--purple); color: #fff; }
+.pic-tab-n { font-style: normal; font-size: 11px; opacity: .75; }
+.pic-cell-shape .pic-cell-img { aspect-ratio: 4 / 3; background: #fff; }
+.pic-cell-shape .pic-cell-img img { object-fit: contain; }
+.pic-cell.pic-wait { opacity: .5; }
