@@ -722,3 +722,147 @@ button:disabled { opacity: 0.45; cursor: default; }
 .dialog-3d{max-width:800px}
 .shape3d-group{grid-column:1/-1;font-size:12px;font-weight:700;color:var(--ink-2);margin:6px 0 2px}
 .shape3d-row{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fill,minmax(80px,1fr));gap:6px;margin-bottom:6px}
+
+/* ---------- picture library docked on the right of the canvas (v7) ---------- */
+.pic-dock {
+  width: 232px;
+  flex: 0 0 232px;
+  background: var(--surface);
+  border-inline-end: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  z-index: 24;
+}
+.pic-dock[hidden] { display: none; }
+.pic-dock-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--hairline);
+}
+.pic-dock-title { font-size: 15px; color: var(--ink); }
+.pic-dock-close {
+  width: 38px; height: 38px; border-radius: 9px;
+  background: var(--surface-2); color: var(--ink);
+  font-size: 19px; line-height: 1; border: 0; cursor: pointer;
+  touch-action: manipulation;
+}
+.pic-dock-bar {
+  display: flex; align-items: center; gap: 6px;
+  padding: 8px 10px; border-bottom: 1px solid var(--hairline);
+}
+.pic-fill {
+  display: inline-flex; align-items: center; gap: 6px; flex: 1 1 auto;
+  min-height: 40px; font-size: 13px; font-weight: 700; color: var(--ink);
+  cursor: pointer; touch-action: manipulation;
+}
+.pic-fill input[type="checkbox"] { width: 21px; height: 21px; accent-color: var(--purple); }
+.pic-refresh {
+  min-height: 38px; padding: 0 10px; border-radius: 9px;
+  background: var(--surface-2); color: var(--ink);
+  font-family: inherit; font-size: 12.5px; font-weight: 700;
+  border: 0; cursor: pointer; touch-action: manipulation;
+}
+.pic-msg { font-size: 12.5px; color: var(--ink-2); padding: 14px 12px; text-align: center; line-height: 1.7; }
+.pic-msg.pic-msg-error { color: var(--danger); }
+.pic-grid {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start; gap: 8px; padding: 10px;
+  -webkit-overflow-scrolling: touch;
+}
+.pic-cell {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 5px; border: 1.5px solid var(--hairline); border-radius: 11px;
+  background: var(--surface-2); color: var(--ink);
+  font-family: inherit; cursor: pointer; touch-action: manipulation;
+}
+.pic-cell:active, .pic-cell.pic-used { border-color: var(--purple); background: var(--lavender); }
+.pic-cell-img { display: block; aspect-ratio: 3 / 4; border-radius: 7px; overflow: hidden; background: #ece7f5; }
+.pic-cell-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pic-cell-name {
+  font-size: 11px; line-height: 1.35; color: var(--ink-2); text-align: center;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pic-cell.pic-broken { opacity: .55; }
+.pic-cell.pic-broken .pic-cell-name { white-space: normal; color: var(--danger); }
+#btn-covers.active { background: var(--purple); color: #fff; border-color: var(--purple); }
+
+@media (max-width: 860px) {
+  /* A drawer beside the tool column, so the tools stay reachable while it is open. */
+  .pic-dock {
+    position: absolute; top: 0; bottom: 0; inset-inline-start: 50px;
+    width: min(300px, calc(100vw - 60px)); flex: none;
+    box-shadow: var(--shadow-lg);
+  }
+  .pic-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* ---------- move / copy an element to another page (v7) ---------- */
+.xfer-dialog { max-width: 520px; }
+.xfer-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 8px;
+  max-height: 38vh; overflow-y: auto; padding: 6px;
+  border: 1px solid var(--hairline); border-radius: var(--radius-sm);
+}
+.xfer-page {
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  min-height: 76px; padding: 6px 4px;
+  border: 1.5px solid var(--hairline); border-radius: 10px;
+  background: var(--surface-2); color: var(--ink);
+  font-family: inherit; font-size: 14px; font-weight: 700;
+  cursor: pointer; touch-action: manipulation;
+}
+.xfer-page img { width: 100%; height: 54px; object-fit: contain; background: #fff; border-radius: 5px; }
+.xfer-page:active { border-color: var(--purple); background: var(--lavender); }
+.xfer-page.xfer-here { opacity: .55; cursor: default; border-style: dashed; }
+.xfer-page em { font-style: normal; font-size: 10px; color: var(--purple); font-weight: 700; }
+.xfer-bar {
+  position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+  background: var(--surface); border: 1.5px solid var(--purple); border-radius: 16px;
+  box-shadow: var(--shadow-lg); z-index: 95; direction: rtl;
+}
+.xfer-bar > span { font-size: 14px; font-weight: 700; color: var(--ink); }
+.xfer-bar .btn { min-height: 42px; padding: 0 14px; font-size: 14px; }
+
+@media (max-width: 860px) {
+  .xfer-bar { bottom: 84px; flex-wrap: wrap; justify-content: center; max-width: 92vw; }
+  .pic-lib-grid { grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)); }
+}
+
+/* ---------- every element's tools (v8) ---------- */
+/* Transparency as a slider, with a box for an exact number, for any element. */
+.opacity-row { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
+.opacity-row input[type="range"] {
+  flex: 1 1 auto; min-width: 0; height: 38px;
+  accent-color: var(--purple); touch-action: pan-y;
+}
+.opacity-row input[type="number"] {
+  flex: 0 0 58px; width: 58px; min-height: 38px; text-align: center;
+  padding: 4px 4px; border: 1.5px solid var(--hairline); border-radius: 7px;
+  background: var(--surface); color: var(--ink); font-size: 14px;
+}
+
+/* ---------- tool column: hide/show + the subscription button (v8) ---------- */
+.editor-shell.tools-hidden .editor-toolbar { display: none; }
+#btn-tools-toggle[aria-pressed="true"] { background: var(--purple); color: #fff; border-color: var(--purple); }
+
+/* gate.js pins the subscription button to the page edge, over the tools. It is moved
+   into the top bar, so it must stop floating. */
+#es-sub-btn.es-top-btn {
+  position: static;
+  inset: auto;
+  transform: none;
+  writing-mode: horizontal-tb;
+  letter-spacing: 0;
+  direction: rtl;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font: 700 12.5px Cairo, system-ui, sans-serif;
+  box-shadow: none;
+  flex: 0 0 auto;
+  align-self: center;
+}
+#es-sub-btn.es-top-btn:active { background: #5b3fa3; }
