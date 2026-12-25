@@ -773,8 +773,8 @@ button:disabled { opacity: 0.45; cursor: default; }
 
 /* ---------- picture library docked on the right of the canvas (v7) ---------- */
 .pic-dock {
-  width: 232px;
-  flex: 0 0 232px;
+  width: 280px;
+  flex: 0 0 280px;
   background: var(--surface);
   border-inline-end: 1px solid var(--hairline);
   display: flex;
@@ -814,35 +814,52 @@ button:disabled { opacity: 0.45; cursor: default; }
 .pic-msg.pic-msg-error { color: var(--danger); }
 .pic-grid {
   flex: 1 1 auto; min-height: 0; overflow-y: auto;
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-content: start; gap: 8px; padding: 10px;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  align-content: start; gap: 10px; padding: 10px;
   -webkit-overflow-scrolling: touch;
 }
 .pic-cell {
   display: flex; flex-direction: column; gap: 4px;
-  padding: 5px; border: 1.5px solid var(--hairline); border-radius: 11px;
+  padding: 6px; border: 1.5px solid var(--hairline); border-radius: 11px;
   background: var(--surface-2); color: var(--ink);
   font-family: inherit; cursor: pointer; touch-action: manipulation;
 }
 .pic-cell:active, .pic-cell.pic-used { border-color: var(--purple); background: var(--lavender); }
-.pic-cell-img { display: block; aspect-ratio: 3 / 4; border-radius: 7px; overflow: hidden; background: #ece7f5; }
-.pic-cell-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pic-cell-img {
+  display: block; aspect-ratio: 4 / 3; border-radius: 8px; overflow: hidden;
+  padding: 5px; box-sizing: border-box;
+  border: 1px solid var(--hairline);
+  /* a light checkerboard, so a figure drawn in thin lines on a transparent background
+     reads as a figure instead of an empty box */
+  background-color: #fbf9fe;
+  background-image:
+    linear-gradient(45deg, #e9e2f4 25%, transparent 25%, transparent 75%, #e9e2f4 75%),
+    linear-gradient(45deg, #e9e2f4 25%, transparent 25%, transparent 75%, #e9e2f4 75%);
+  background-size: 14px 14px;
+  background-position: 0 0, 7px 7px;
+}
+.pic-cell-img img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .pic-cell-name {
   font-size: 11px; line-height: 1.35; color: var(--ink-2); text-align: center;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .pic-cell.pic-broken { opacity: .55; }
-.pic-cell.pic-broken .pic-cell-name { white-space: normal; color: var(--danger); }
+.pic-cell.pic-broken .pic-cell-name {
+  white-space: normal; color: var(--danger);
+  display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
+}
 #btn-covers.active { background: var(--purple); color: #fff; border-color: var(--purple); }
 
 @media (max-width: 860px) {
   /* A drawer beside the tool column, so the tools stay reachable while it is open. */
   .pic-dock {
     position: absolute; top: 0; bottom: 0; inset-inline-start: 50px;
-    width: min(300px, calc(100vw - 60px)); flex: none;
+    width: min(320px, calc(100vw - 60px)); flex: none;
     box-shadow: var(--shadow-lg);
   }
-  .pic-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* one column on the tablet drawer: the thumb is the width of the drawer, so a figure
+     drawn in thin lines reads at a glance instead of shrinking into dots */
+  .pic-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* ---------- move / copy an element to another page (v7) ---------- */
@@ -1134,6 +1151,6 @@ button:disabled { opacity: 0.45; cursor: default; }
 }
 .pic-tab.on { background: var(--purple); border-color: var(--purple); color: #fff; }
 .pic-tab-n { font-style: normal; font-size: 11px; opacity: .75; }
-.pic-cell-shape .pic-cell-img { aspect-ratio: 4 / 3; background: #fff; }
+.pic-cell-shape .pic-cell-img { aspect-ratio: 4 / 3; }
 .pic-cell-shape .pic-cell-img img { object-fit: contain; }
 .pic-cell.pic-wait { opacity: .5; }
