@@ -19,7 +19,7 @@ function brandColor(name, fallback) {
     return value || fallback;
   } catch (error) { return fallback; }
 }
-const PERSIST_PROPS = ['name', 'locked', '_adj', '_assetId', '_origAsset', '_latex', '_table', '_chart', 'link', '_icon', '_frameCut', '_style', '_heading', '_toc', '_master', '_wrap', '_wrapOrig', '_3d'];
+const PERSIST_PROPS = ['name', 'locked', '_adj', '_assetId', '_origAsset', '_latex', '_table', '_chart', 'link', '_icon', '_frameCut', '_style', '_heading', '_toc', '_master', '_wrap', '_wrapOrig', '_3d', '_chem'];
 const MM = 96 / 25.4;
 
 const projectId = new URLSearchParams(location.search).get('project');
@@ -787,6 +787,7 @@ async function loadPage(pageRef) {
     renderPagesBar();
     applyMasterTo(canvas, page);
     refreshTocs();
+    picSweepBroken();
     warnMissingAssets();
     syncPageOverflow();
   };
@@ -3061,6 +3062,7 @@ function syncProps() {
   // The same basic tools for every element: transparency first, then crop and flip. A
   // rectangle or a text box is no longer a second-class citizen next to a picture.
   commonToolsPanel(panel, obj, single);
+  if (single && obj._chem) chemPropsPanel(panel, obj);
   if (obj.type === 'image' && single) {
     imagePropsPanel(panel, obj);
   }
@@ -3288,6 +3290,9 @@ let guides = [];
 function clearGuides() {
   if (!guides.length) return;
   guides = [];
+  // The guides are painted on the top canvas, which a plain re-render does not wipe, so
+  // a red line stayed on the page after the element was let go.
+  if (typeof canvas.renderTop === 'function') canvas.renderTop();
   canvas.requestRenderAll();
 }
 
@@ -4012,6 +4017,8 @@ async function init() {
   setupToolColumn();
   watchSubButton();
   tashkeelSetup();
+  chemSetup();
+  chemPlaceholderSelect();
   pdfTextImportSetup();
   window.addEventListener('resize', () => { /* keep current zoom on rotate */ });
 }
@@ -4024,12 +4031,29 @@ init();
 // The pictures sit in a docked panel on the right of the canvas, scrollable, and a tap
 // puts the picture on the page that is open — so the same library serves a cover and
 // any inner page. "Fill the page" makes the picture the whole page (a ready-made cover).
+//
+// The same panel also carries the ready-made science figures (physics, chemistry,
+// biology, maths). They are ordinary library pictures stored the same way — a row in
+// `covers` pointing at the bytes in `cover_images` — so nothing about the editor's
+// storage changes. Their titles are written as "التصنيف · التصنيف الفرعي · الاسم",
+// which is what the tabs and the search below read. A picture without that
+// shape in its title (the covers uploaded from the control panel) sits under "صوري".
+// Thumbnails load only when they scroll into view, so a library of hundreds of
+// pictures does not download all of them on a tablet.
 
 function coverFetch(path) {
   return fetch(path, { headers: { authorization: 'Bearer ' + (localStorage.getItem('es_token') || '') }, cache: 'no-store' });
 }
 
-const picLib = { covers: null, loading: false, blobs: new Map(), broken: new Set(), fill: false };
+const PIC_SEP = ' · ';
+const PIC_OTHER = 'صوري';
+const PIC_ALL = 'الكل';
+const PIC_CAT_ORDER = ['الفيزياء', 'الكيمياء', 'الأحياء', 'الرياضيات'];
+
+const picLib = {
+  covers: null, loading: false, blobs: new Map(), broken: new Set(), fill: false,
+  cat: PIC_ALL, sub: PIC_ALL, q: '', view: [], observer: null, searchTimer: 0,
+};
 const picLibEls = {};
 const picGate = { active: 0, queue: [] };
 
@@ -4042,6 +4066,69 @@ function picFree() {
   const next = picGate.queue.shift();
   if (next) next();
   else picGate.active = Math.max(0, picGate.active - 1);
+}
+
+// Arabic search should not care about hamza, taa marbuta, yaa or the short vowels.
+function picNorm(value) {
+  return String(value || '')
+    .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ئ/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ة/g, 'ه')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+// "الفيزياء · دوائر كهربية · مقاومة" -> { cat, sub, name }. Anything else is a plain cover.
+function picMeta(cv) {
+  const title = String((cv && cv.title) || '');
+  const parts = title.split(PIC_SEP);
+  if (parts.length >= 3) {
+    return {
+      cat: parts[0].trim() || PIC_OTHER,
+      sub: parts[1].trim(),
+      name: parts.slice(2).join(PIC_SEP).trim(),
+    };
+  }
+  return { cat: PIC_OTHER, sub: '', name: title.trim() || ('#' + (cv && cv.id)) };
+}
+
+function picCategories() {
+  const byCat = new Map();
+  (picLib.covers || []).forEach((cv) => {
+    const meta = picMeta(cv);
+    if (!byCat.has(meta.cat)) byCat.set(meta.cat, { cat: meta.cat, count: 0, subs: new Map() });
+    const row = byCat.get(meta.cat);
+    row.count += 1;
+    if (meta.sub) row.subs.set(meta.sub, (row.subs.get(meta.sub) || 0) + 1);
+  });
+  const rank = (cat) => {
+    const i = PIC_CAT_ORDER.indexOf(cat);
+    if (i >= 0) return i;
+    return cat === PIC_OTHER ? 900 : 500;
+  };
+  const list = [...byCat.values()];
+  list.sort((a, b) => (rank(a.cat) - rank(b.cat)) || a.cat.localeCompare(b.cat, 'ar'));
+  return list;
+}
+
+function picFiltered() {
+  const q = picNorm(picLib.q);
+  const out = [];
+  (picLib.covers || []).forEach((cv) => {
+    const meta = picMeta(cv);
+    if (q) {
+      if (!picNorm(meta.name + ' ' + meta.cat + ' ' + meta.sub).includes(q)) return;
+    } else {
+      if (picLib.cat !== PIC_ALL && meta.cat !== picLib.cat) return;
+      if (picLib.sub !== PIC_ALL && meta.sub !== picLib.sub) return;
+    }
+    out.push({ cv, meta });
+  });
+  return out;
 }
 
 function buildPicDock() {
@@ -4057,9 +4144,13 @@ function buildPicDock() {
   dock.innerHTML = '<div class="pic-dock-head"><b class="pic-dock-title">الصور</b>'
     + '<button type="button" class="pic-dock-close" id="pic-close" title="إغلاق">&times;</button></div>'
     + '<div class="pic-dock-bar">'
+    + '<input type="search" id="pic-search" class="pic-search" placeholder="دوّري على شكل بالاسم…" autocomplete="off">'
+    + '</div>'
+    + '<div class="pic-dock-bar pic-dock-bar-2">'
     + '<label class="pic-fill"><input type="checkbox" id="pic-fill"> املأ الصفحة</label>'
     + '<button type="button" class="pic-refresh" id="pic-refresh">تحديث</button>'
     + '</div>'
+    + '<div class="pic-tabs" id="pic-tabs" hidden></div>'
     + '<div class="pic-msg" id="pic-msg">جاري تحميل الصور...</div>'
     + '<div class="pic-grid" id="pic-grid"></div>';
   // Right after the toolbar, which is the inline-start edge: the panel lands on the
@@ -4070,9 +4161,19 @@ function buildPicDock() {
   picLibEls.grid = dock.querySelector('#pic-grid');
   picLibEls.msg = dock.querySelector('#pic-msg');
   picLibEls.fill = dock.querySelector('#pic-fill');
+  picLibEls.tabs = dock.querySelector('#pic-tabs');
+  picLibEls.search = dock.querySelector('#pic-search');
   dock.querySelector('#pic-close').addEventListener('click', () => openPicDock(false));
   dock.querySelector('#pic-refresh').addEventListener('click', () => loadPicList(true));
   picLibEls.fill.addEventListener('change', () => { picLib.fill = picLibEls.fill.checked; });
+  picLibEls.search.addEventListener('input', () => {
+    const value = picLibEls.search.value;
+    clearTimeout(picLib.searchTimer);
+    picLib.searchTimer = setTimeout(() => {
+      picLib.q = value;
+      renderPicGrid();
+    }, 160);
+  });
   return picLibEls;
 }
 
@@ -4110,66 +4211,195 @@ async function loadPicList(force) {
     els.msg.classList.add('pic-msg-error');
     els.msg.textContent = error.message || 'مفيش اتصال. الصور محتاجة إنترنت.';
     els.grid.innerHTML = '';
+    els.tabs.hidden = true;
   } finally {
     picLib.loading = false;
   }
 }
 
+function renderPicTabs() {
+  const els = picLibEls;
+  if (!els.tabs) return;
+  const cats = picCategories();
+  if (!cats.length) { els.tabs.hidden = true; return; }
+  els.tabs.hidden = false;
+  els.tabs.innerHTML = '';
+  const total = (picLib.covers || []).length;
+  const makeTab = (label, count, cat) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'pic-tab' + (picLib.cat === cat ? ' on' : '');
+    b.dataset.cat = cat;
+    b.textContent = label;
+    const n = document.createElement('i');
+    n.className = 'pic-tab-n';
+    n.textContent = count;
+    b.appendChild(n);
+    b.addEventListener('click', () => {
+      picLib.cat = cat;
+      picLib.sub = PIC_ALL;
+      picLib.q = '';
+      if (els.search) els.search.value = '';
+      renderPicGrid();
+    });
+    els.tabs.appendChild(b);
+  };
+  makeTab(PIC_ALL, total, PIC_ALL);
+  cats.forEach((row) => makeTab(row.cat, row.count, row.cat));
+}
+
 function renderPicGrid() {
   const els = buildPicDock();
   if (!els.grid) return;
+  renderPicTabs();
   els.grid.innerHTML = '';
-  const covers = picLib.covers || [];
-  if (!covers.length) {
+  picLib.view = picFiltered();
+  if (!picLib.view.length) {
     els.msg.hidden = false;
     els.msg.classList.remove('pic-msg-error');
-    els.msg.textContent = 'مفيش صور متاحة لسه. ارفعي صور من لوحة التحكم وهتظهر هنا.';
+    els.msg.textContent = picLib.q
+      ? 'مفيش شكل بالاسم ده — جرّبي كلمة أقصر.'
+      : ((picLib.covers || []).length
+        ? 'مفيش صور في التصنيف ده.'
+        : 'مفيش صور متاحة لسه. ارفعي صور من لوحة التحكم وهتظهر هنا.');
     return;
   }
   els.msg.hidden = true;
-  covers.forEach((cv) => {
+  const frag = document.createDocumentFragment();
+  picLib.view.forEach((row) => {
+    const cv = row.cv;
     const cell = document.createElement('button');
     cell.type = 'button';
-    cell.className = 'pic-cell';
+    cell.className = 'pic-cell' + (row.meta.cat === PIC_OTHER ? ' pic-cell-cover' : ' pic-cell-shape');
+    cell.dataset.picId = String(cv.id);
+    cell.title = row.meta.name;
     const frame = document.createElement('span');
     frame.className = 'pic-cell-img';
-    const img = document.createElement('img');
-    img.alt = '';
-    img.draggable = false;
-    frame.appendChild(img);
     const cap = document.createElement('span');
     cap.className = 'pic-cell-name';
-    cap.textContent = cv.title || ('#' + cv.id);
+    cap.textContent = row.meta.name;
     cell.appendChild(frame);
     cell.appendChild(cap);
     cell.addEventListener('click', () => usePic(cv, cell));
-    els.grid.appendChild(cell);
-    loadPicThumb(cv, img, cap, cell);
+    frag.appendChild(cell);
+    picWatch(cell, cv);
+  });
+  els.grid.appendChild(frag);
+}
+
+// Load a picture's bytes only when its cell is close to the visible part of the grid.
+function picWatch(cell, cv) {
+  if (!('IntersectionObserver' in window) || !picLibEls.grid) { loadPicThumb(cv, cell); return; }
+  if (!picLib.observer) {
+    picLib.observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting) return;
+        picLib.observer.unobserve(entry.target);
+        const id = entry.target.dataset.picId;
+        const row = (picLib.covers || []).find((c) => String(c.id) === id);
+        if (row) loadPicThumb(row, entry.target);
+      });
+    }, { root: picLibEls.grid, rootMargin: '320px 0px' });
+  }
+  picLib.observer.observe(cell);
+}
+
+// A picture only counts when its bytes really decode into an image. A response that is
+// JSON, an error page, an empty body or a cut-off file used to reach the page as a
+// zero-size picture: nothing visible, so a touch moved nothing and it looked like the
+// picture deleted itself. Now the bytes are decoded first, and a picture that does not
+// decode never reaches the page, the history or the save.
+const picDiag = { last: '' };
+
+function picBytes(blob) {
+  return new Promise((resolve) => {
+    if (!blob || !blob.size) {
+      resolve({ ok: false, type: (blob && blob.type) || 'بدون نوع', why: 'الرد رجع فاضي (صفر بايت)' });
+      return;
+    }
+    const type = blob.type || 'بدون نوع';
+    const url = URL.createObjectURL(blob);
+    const probe = new Image();
+    const finish = (res) => {
+      probe.onload = null;
+      probe.onerror = null;
+      URL.revokeObjectURL(url);
+      resolve(res);
+    };
+    probe.onload = () => {
+      const w = probe.naturalWidth || probe.width;
+      const h = probe.naturalHeight || probe.height;
+      if (!w || !h) { finish({ ok: false, type, why: 'الصورة مقروءة لكن مقاسها صفر' }); return; }
+      finish({ ok: true, type, width: w, height: h });
+    };
+    probe.onerror = async () => {
+      let head = '';
+      try { head = (await blob.slice(0, 240).text()).replace(/\s+/g, ' ').trim(); } catch (e) { head = ''; }
+      finish({
+        ok: false, type,
+        why: 'اللي رجع مش صورة (' + type + ')' + (head ? ' — أول الرد: ' + head.slice(0, 110) : ''),
+      });
+    };
+    probe.src = url;
   });
 }
 
-async function loadPicThumb(cv, img, cap, cell) {
+// Pictures saved earlier while they were broken sit on the page at zero size: invisible
+// and impossible to touch. They are cleared when a page opens so the page is clean.
+function picSweepBroken() {
+  if (!canvas || !canvas.getObjects) return 0;
+  const bad = canvas.getObjects().filter((o) => o && o.type === 'image'
+    && (!(o.width > 0) || !(o.height > 0) || !Number.isFinite(o.left) || !Number.isFinite(o.top)));
+  if (!bad.length) return 0;
+  bad.forEach((o) => canvas.remove(o));
+  canvas.requestRenderAll();
+  toast('شلت ' + bad.length + ' صورة مكسورة كانت مخفية في الصفحة', true);
+  return bad.length;
+}
+
+async function fetchPicBlob(cv) {
   const cached = picLib.blobs.get(cv.id);
-  if (cached) { img.src = cached.url; return; }
-  if (picLib.broken.has(cv.id)) { cell.classList.add('pic-broken'); return; }
+  if (cached) return cached.blob;
   await picSlot();
   try {
     const res = await coverFetch('/api/cover-image/' + cv.id);
     if (!res.ok) {
-      let reason = 'مش متاحة';
+      let reason = 'مش متاحة (' + res.status + ')';
       try { const j = await res.json(); if (j && j.error) reason = j.error; } catch (e) { /* not json */ }
       throw new Error(reason);
     }
     const blob = await res.blob();
+    const check = await picBytes(blob);
+    if (!check.ok) { picDiag.last = check.why; throw new Error(check.why); }
     const url = URL.createObjectURL(blob);
-    picLib.blobs.set(cv.id, { blob, url });
-    img.src = url;
+    picLib.blobs.set(cv.id, { blob, url, width: check.width, height: check.height, type: check.type });
+    return blob;
+  } finally {
+    picFree();
+  }
+}
+
+async function loadPicThumb(cv, cell) {
+  const frame = cell.querySelector('.pic-cell-img');
+  const cap = cell.querySelector('.pic-cell-name');
+  if (!frame || !cap) return;
+  if (picLib.broken.has(cv.id)) { cell.classList.add('pic-broken'); return; }
+  try {
+    await fetchPicBlob(cv);
+    const row = picLib.blobs.get(cv.id);
+    if (!row) return;
+    let img = frame.querySelector('img');
+    if (!img) { img = document.createElement('img'); img.alt = ''; img.draggable = false; frame.appendChild(img); }
+    // The cell only reads as ready once the picture itself has painted.
+    img.onload = () => { cell.classList.add('pic-ready'); cell.classList.remove('pic-broken'); };
+    img.onerror = () => { cell.classList.add('pic-broken'); cell.classList.remove('pic-ready'); };
+    img.src = row.url;
+    if (img.complete && img.naturalWidth > 0) cell.classList.add('pic-ready');
+    return row.blob;
   } catch (error) {
     picLib.broken.add(cv.id);
     cell.classList.add('pic-broken');
-    cap.textContent = (cv.title || ('#' + cv.id)) + ' — ' + (error.message || 'مش متاحة');
-  } finally {
-    picFree();
+    cap.textContent = cap.textContent + ' — ' + (error.message || 'مش متاحة');
   }
 }
 
@@ -4183,13 +4413,30 @@ function blobDataUrl(blob) {
 }
 
 async function usePic(cv, cell) {
-  const cached = picLib.blobs.get(cv.id);
-  if (!cached) { toast('الصورة لسه بتحمل — استني ثانية', true); return; }
   if (!currentPage) return;
+  let blob = picLib.blobs.has(cv.id) ? picLib.blobs.get(cv.id).blob : null;
+  if (!blob) {
+    if (cell) cell.classList.add('pic-wait');
+    try { blob = await fetchPicBlob(cv); } catch (error) { blob = null; picDiag.last = error.message || ''; }
+    if (cell) cell.classList.remove('pic-wait');
+    if (!blob) {
+      if (cell) cell.classList.add('pic-broken');
+      const why = picDiag.last || 'مش متاحة دلوقتي — دوسي تحديث';
+      toast('الصورة مش هتنزل: ' + why, true);
+      if (picLibEls.msg) {
+        picLibEls.msg.hidden = false;
+        picLibEls.msg.classList.add('pic-msg-error');
+        picLibEls.msg.textContent = 'الصورة مش راجعة صح: ' + why;
+      }
+      return;
+    }
+  }
   let dataUrl;
-  try { dataUrl = await blobDataUrl(cached.blob); } catch (error) { toast('مقدرتش أقرا الصورة', true); return; }
+  try { dataUrl = await blobDataUrl(blob); } catch (error) { toast('مقدرتش أقرا الصورة', true); return; }
+  const known = picLib.blobs.get(cv.id) || null;
   const fill = picLib.fill;
-  insertPicOnPage(dataUrl, fill);
+  const placed = await insertPicOnPage(dataUrl, fill, known);
+  if (!placed) return;
   if (cell) {
     cell.classList.add('pic-used');
     setTimeout(() => cell.classList.remove('pic-used'), 900);
@@ -4198,14 +4445,38 @@ async function usePic(cv, cell) {
   if (window.matchMedia('(max-width: 860px)').matches) openPicDock(false);
 }
 
-function insertPicOnPage(dataUrl, fill) {
+function insertPicOnPage(dataUrl, fill, known) {
   return new Promise((resolve) => {
-    fabric.Image.fromURL(dataUrl, async (img) => {
+    let settled = false;
+    const fail = (why) => {
+      if (settled) return;
+      settled = true;
+      toast(why || 'الصورة مش ظاهرة — جرّبي تحديث المكتبة', true);
+      resolve(false);
+    };
+    fabric.Image.fromURL(dataUrl, async (img, isError) => {
+      const iw = Number(img && (img.width || (img._element && img._element.naturalWidth))) || 0;
+      const ih = Number(img && (img.height || (img._element && img._element.naturalHeight))) || 0;
+      // A picture that did not load comes back with width 0. Scaling it would give
+      // Infinity or NaN, so it is stopped here: nothing reaches the page or the history.
+      if (isError || !img || !(iw > 0) || !(ih > 0)) {
+        const type = known && known.type ? ' — النوع: ' + known.type : '';
+        fail('الصورة مش مقروءة، متحطتش على الصفحة' + type);
+        return;
+      }
+      if (settled) return;
+      settled = true;
       const { w, h } = pagePx();
-      const scale = fill
-        ? Math.max(w / img.width, h / img.height)
-        : Math.min((w * 0.85) / img.width, (h * 0.85) / img.height, 1);
-      img.set({ left: (w - img.width * scale) / 2, top: (h - img.height * scale) / 2, scaleX: scale, scaleY: scale });
+      let scale = fill
+        ? Math.max(w / iw, h / ih)
+        : Math.min((w * 0.85) / iw, (h * 0.85) / ih, 1);
+      if (!Number.isFinite(scale) || scale <= 0) scale = 1;
+      img.set({
+        left: (w - iw * scale) / 2,
+        top: (h - ih * scale) / 2,
+        scaleX: scale,
+        scaleY: scale,
+      });
       img._origSrc = dataUrl;
       baseName(img);
       setTool('select');
@@ -4219,7 +4490,7 @@ function insertPicOnPage(dataUrl, fill) {
       syncProps();
       await saveNow();
       toast(fill ? 'الصورة بقت الصفحة كلها' : 'الصورة اتضافت في الصفحة');
-      resolve();
+      resolve(true);
     }, { crossOrigin: 'anonymous' });
   });
 }
@@ -4235,7 +4506,6 @@ $('#btn-covers').addEventListener('click', () => {
   btn.textContent = 'صور';
   btn.title = 'مكتبة الصور';
 })();
-
 
 // ---------- moving and copying an element between pages ----------
 
@@ -4783,6 +5053,829 @@ function tkRemoveMark(btn) {
   tkFlash(btn);
 }
 
+
+// ---------- organic chemistry keyboard ----------
+// A docked panel of bonds, rings, chains, functional groups, arrows and charges. A tap
+// puts the symbol on the page as an ordinary element: it moves, rotates, scales, crops,
+// joins the undo history and is saved with the page like anything drawn by hand.
+//
+// Every symbol is drawn with the same stroke weight and the same bond length, so a
+// molecule put together from separate taps still reads as one drawing.
+
+const CHEM_OPEN_KEY = 'gl_chem_open';
+const CHEM_POS_KEY = 'gl_chem_pos';
+const CHEM_TAB_KEY = 'gl_chem_tab';
+const CHEM_STROKE = 3;      // one stroke weight for every symbol
+const CHEM_BOND = 60;       // bond length, in page pixels
+const CHEM_GAP = 9;         // distance between the lines of a double or triple bond
+const CHEM_FONT = 30;       // atom and group label size
+const CHEM_PAD = 8;         // room around a symbol so the selection box is easy to grab
+const CHEM_ATTR = ' fill="none" stroke="#000" stroke-width="' + CHEM_STROKE + '" stroke-linecap="round" stroke-linejoin="round"';
+
+function chemNum(n) { return Math.round(n * 100) / 100; }
+
+// Every symbol carries an invisible frame the size of its box. A bare line has no height,
+// and an object with no height cannot be tapped on a tablet; the frame gives it one.
+function chemSvg(w, h, body) {
+  const frame = '<rect x="0" y="0" width="' + w + '" height="' + h + '" fill="none" stroke="none"/>';
+  return '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '">' + frame + body + '</svg>';
+}
+
+function chemLine(x1, y1, x2, y2, extra) {
+  return '<line x1="' + chemNum(x1) + '" y1="' + chemNum(y1) + '" x2="' + chemNum(x2) + '" y2="' + chemNum(y2) + '"'
+    + CHEM_ATTR + (extra || '') + '/>';
+}
+
+function chemPath(d, extra) {
+  return '<path d="' + d + '"' + CHEM_ATTR + (extra || '') + '/>';
+}
+
+function chemRingPath(points) {
+  return points.map((p, i) => (i ? 'L' : 'M') + chemNum(p.x) + ' ' + chemNum(p.y)).join(' ') + ' Z';
+}
+
+// A bond is a line of CHEM_BOND length, doubled or tripled by parallel lines.
+function chemBond(len, count, opts) {
+  const o = opts || {};
+  const gap = o.gap || CHEM_GAP;
+  const span = (count - 1) * gap;
+  const dash = o.dash ? ' stroke-dasharray="' + o.dash + '"' : '';
+  const body = [];
+  for (let i = 0; i < count; i += 1) {
+    const at = CHEM_PAD + CHEM_STROKE / 2 + i * gap;
+    body.push(o.vertical
+      ? chemLine(at, CHEM_PAD, at, CHEM_PAD + len, dash)
+      : chemLine(CHEM_PAD, at, CHEM_PAD + len, at, dash));
+  }
+  const w = (o.vertical ? span + CHEM_STROKE + 2 * CHEM_PAD : len + 2 * CHEM_PAD);
+  const h = (o.vertical ? len + 2 * CHEM_PAD : span + CHEM_STROKE + 2 * CHEM_PAD);
+  return { w, h, svg: chemSvg(w, h, body.join('')) };
+}
+
+// The wavy bond that means "stereochemistry unknown".
+function chemWavy(len) {
+  const w = len + 2 * CHEM_PAD;
+  const h = 30;
+  const mid = h / 2;
+  const step = 10;
+  const amp = 7;
+  let d = 'M ' + CHEM_PAD + ' ' + mid;
+  let up = true;
+  for (let x = CHEM_PAD; x < CHEM_PAD + len - 0.1; x += step) {
+    const nx = Math.min(x + step, CHEM_PAD + len);
+    const c1 = x + step / 3;
+    const c2 = nx - step / 3;
+    const cy = mid + (up ? -amp : amp);
+    d += ' C ' + chemNum(c1) + ' ' + chemNum(cy) + ' ' + chemNum(c2) + ' ' + chemNum(cy) + ' ' + chemNum(nx) + ' ' + chemNum(mid);
+    up = !up;
+  }
+  return { w, h, svg: chemSvg(w, h, chemPath(d)) };
+}
+
+// A regular ring drawn with the same bond length as the chains, so a ring fused to a
+// chain has no step in it.
+function chemRingPoints(sides, side, startDeg) {
+  const rad = side / (2 * Math.sin(Math.PI / sides));
+  const box = 2 * rad + 2 * CHEM_PAD;
+  const cx = box / 2;
+  const cy = box / 2;
+  const pts = [];
+  for (let i = 0; i < sides; i += 1) {
+    const a = (startDeg + (i * 360) / sides) * Math.PI / 180;
+    pts.push({ x: cx + rad * Math.cos(a), y: cy + rad * Math.sin(a) });
+  }
+  return { pts, box, cx, cy, rad };
+}
+
+// The second line of a double bond sits inside the ring, a little shorter than the side.
+function chemInnerBond(a, b, cx, cy, inset, trim) {
+  const mx = (a.x + b.x) / 2;
+  const my = (a.y + b.y) / 2;
+  let dx = cx - mx;
+  let dy = cy - my;
+  const dist = Math.hypot(dx, dy) || 1;
+  dx = (dx / dist) * inset;
+  dy = (dy / dist) * inset;
+  const ax = a.x + dx;
+  const ay = a.y + dy;
+  const bx = b.x + dx;
+  const by = b.y + dy;
+  return chemLine(ax + (bx - ax) * trim, ay + (by - ay) * trim, bx - (bx - ax) * trim, by - (by - ay) * trim);
+}
+
+function chemRing(sides, side, opts) {
+  const o = opts || {};
+  const ring = chemRingPoints(sides, side, o.startDeg == null ? -90 : o.startDeg);
+  const body = [chemPath(chemRingPath(ring.pts))];
+  if (o.aromaticCircle) {
+    body.push('<circle cx="' + chemNum(ring.cx) + '" cy="' + chemNum(ring.cy) + '" r="' + chemNum(ring.rad * 0.64) + '"' + CHEM_ATTR + '/>');
+  }
+  if (o.doubleBonds) {
+    for (let i = 0; i < sides; i += 2) {
+      body.push(chemInnerBond(ring.pts[i], ring.pts[(i + 1) % sides], ring.cx, ring.cy, 10, 0.17));
+    }
+  }
+  return { w: ring.box, h: ring.box, svg: chemSvg(ring.box, ring.box, body.join('')) };
+}
+
+// A zigzag chain of n atoms: n-1 bonds at 120 degrees, the way a carbon chain is drawn.
+function chemZigzag(atoms) {
+  const stepX = CHEM_BOND * Math.cos(Math.PI / 6);
+  const stepY = CHEM_BOND * Math.sin(Math.PI / 6);
+  const w = (atoms - 1) * stepX + 2 * CHEM_PAD;
+  const h = stepY + 2 * CHEM_PAD;
+  const body = [];
+  for (let i = 0; i < atoms - 1; i += 1) {
+    const x1 = CHEM_PAD + i * stepX;
+    const y1 = CHEM_PAD + (i % 2 ? stepY : 0);
+    const x2 = x1 + stepX;
+    const y2 = CHEM_PAD + (i % 2 ? 0 : stepY);
+    body.push(chemLine(x1, y1, x2, y2));
+  }
+  return { w, h, svg: chemSvg(w, h, body.join('')) };
+}
+
+// A straight run of the same length as three bonds, for a condensed chain.
+function chemStraight(len) {
+  const w = len + 2 * CHEM_PAD;
+  const h = CHEM_STROKE + 2 * CHEM_PAD;
+  return { w, h, svg: chemSvg(w, h, chemLine(CHEM_PAD, h / 2, CHEM_PAD + len, h / 2)) };
+}
+
+// A branch: the main chain with one (or two) bonds going up and down from a carbon.
+function chemBranch(kind) {
+  const stepX = CHEM_BOND * Math.cos(Math.PI / 6);
+  const stepY = CHEM_BOND * Math.sin(Math.PI / 6);
+  const len = stepX * 2;
+  const chainY = CHEM_PAD + (kind === 'ethyl' ? 2 * stepY : stepY);
+  const w = len + 2 * CHEM_PAD;
+  const h = chainY + (kind === 'chain' ? stepY : 0) + CHEM_PAD;
+  const mid = CHEM_PAD + stepX;
+  const body = [chemLine(CHEM_PAD, chainY, CHEM_PAD + len, chainY)];
+  if (kind === 'methyl') {
+    body.push(chemLine(mid, chainY, mid, chainY - stepY));
+  } else if (kind === 'ethyl') {
+    body.push(chemLine(mid, chainY, mid - stepX / 2, chainY - stepY));
+    body.push(chemLine(mid - stepX / 2, chainY - stepY, mid, chainY - 2 * stepY));
+  } else {
+    body.push(chemLine(mid, chainY, mid, chainY - stepY));
+    body.push(chemLine(mid + stepX, chainY, mid + stepX, chainY + stepY));
+  }
+  return { w, h, svg: chemSvg(w, h, body.join('')) };
+}
+
+// Arrows: a plain reaction arrow, a reversible one, and a long one with room above and
+// below it for the conditions.
+function chemArrow(len, opts) {
+  const o = opts || {};
+  const head = 13;
+  const spread = 8;
+  if (o.vertical) {
+    const w = 2 * spread + 2 * CHEM_PAD;
+    const h = len + 2 * CHEM_PAD;
+    const cx = w / 2;
+    const body = [
+      chemLine(cx, CHEM_PAD + len, cx, CHEM_PAD),
+      chemLine(cx - spread, CHEM_PAD + head, cx, CHEM_PAD),
+      chemLine(cx + spread, CHEM_PAD + head, cx, CHEM_PAD),
+    ];
+    return { w, h, svg: chemSvg(w, h, body.join('')) };
+  }
+  const w = len + 2 * CHEM_PAD;
+  const h = (o.tall ? 60 : 26) + 2 * CHEM_PAD;
+  const mid = h / 2;
+  const x0 = CHEM_PAD;
+  const x1 = CHEM_PAD + len;
+  const body = [];
+  if (o.equilibrium) {
+    const gap = 8;
+    body.push(chemLine(x0, mid - gap, x1 - head, mid - gap));
+    body.push(chemLine(x1 - head, mid - gap - spread, x1, mid - gap));
+    body.push(chemLine(x1 - head, mid - gap + spread, x1, mid - gap));
+    body.push(chemLine(x1, mid + gap, x0 + head, mid + gap));
+    body.push(chemLine(x0 + head, mid + gap - spread, x0, mid + gap));
+    body.push(chemLine(x0 + head, mid + gap + spread, x0, mid + gap));
+    return { w, h, svg: chemSvg(w, h, body.join('')) };
+  }
+  body.push(chemLine(x0, mid, x1, mid));
+  body.push(chemLine(x1 - head, mid - spread, x1, mid));
+  body.push(chemLine(x1 - head, mid + spread, x1, mid));
+  return { w, h, svg: chemSvg(w, h, body.join('')) };
+}
+
+// Brackets for a repeating unit or a complex: square, and the round pair.
+function chemBracket(kind) {
+  const w = 72;
+  const h = 80;
+  const body = [];
+  if (kind === 'square') {
+    const arm = 16;
+    body.push(chemPath('M ' + arm + ' ' + CHEM_PAD + ' L ' + CHEM_PAD + ' ' + CHEM_PAD + ' L ' + CHEM_PAD + ' ' + (h - CHEM_PAD) + ' L ' + arm + ' ' + (h - CHEM_PAD)));
+    body.push(chemPath('M ' + (w - arm) + ' ' + CHEM_PAD + ' L ' + (w - CHEM_PAD) + ' ' + CHEM_PAD + ' L ' + (w - CHEM_PAD) + ' ' + (h - CHEM_PAD) + ' L ' + (w - arm) + ' ' + (h - CHEM_PAD)));
+  } else {
+    body.push(chemPath('M 30 ' + CHEM_PAD + ' Q ' + CHEM_PAD + ' ' + (h / 2) + ' 30 ' + (h - CHEM_PAD)));
+    body.push(chemPath('M ' + (w - 30) + ' ' + CHEM_PAD + ' Q ' + (w - CHEM_PAD) + ' ' + (h / 2) + ' ' + (w - 30) + ' ' + (h - CHEM_PAD)));
+  }
+  return { w, h, svg: chemSvg(w, h, body.join('')) };
+}
+
+// A charge: a small plus or minus drawn with the same stroke, and the electron dot.
+function chemCharge(kind) {
+  const arm = 11;
+  const w = 2 * arm + 2 * CHEM_PAD;
+  const h = w;
+  const c = w / 2;
+  if (kind === 'dot') {
+    const dot = '<circle cx="' + c + '" cy="' + c + '" r="4.5" fill="#000" stroke="none"/>';
+    return { w: 24, h: 24, svg: chemSvg(24, 24, dot) };
+  }
+  const body = [chemLine(c - arm, c, c + arm, c)];
+  if (kind === 'plus') body.push(chemLine(c, c - arm, c, c + arm));
+  return { w, h, svg: chemSvg(w, h, body.join('')) };
+}
+
+// Every key of the panel. A key either draws a shape (an SVG string) or writes a label
+// (a text element, so it can be retyped later like any other text).
+const CHEM_TABS = [
+  { id: 'bonds', name: 'روابط' },
+  { id: 'rings', name: 'حلقات' },
+  { id: 'chains', name: 'سلاسل' },
+  { id: 'groups', name: 'مجموعات' },
+  { id: 'arrows', name: 'أسهم' },
+  { id: 'symbols', name: 'رموز' },
+];
+
+const CHEM_KEYS = [
+  // ---- روابط ----
+  { id: 'bond1', tab: 'bonds', name: 'رابطة أحادية', draw: () => chemBond(CHEM_BOND, 1) },
+  { id: 'bond2', tab: 'bonds', name: 'رابطة مزدوجة', draw: () => chemBond(CHEM_BOND, 2) },
+  { id: 'bond3', tab: 'bonds', name: 'رابطة ثلاثية', draw: () => chemBond(CHEM_BOND, 3) },
+  { id: 'bondWavy', tab: 'bonds', name: 'رابطة متعرجة', draw: () => chemWavy(CHEM_BOND) },
+  { id: 'bondDashed', tab: 'bonds', name: 'رابطة متقطعة', draw: () => chemBond(CHEM_BOND, 1, { dash: '7 6' }) },
+  { id: 'bondRight', tab: 'bonds', name: 'لليمين', draw: () => chemBond(CHEM_BOND, 1) },
+  { id: 'bondLeft', tab: 'bonds', name: 'للشمال', draw: () => chemBond(CHEM_BOND, 1) },
+  { id: 'bondUp', tab: 'bonds', name: 'لأعلى', draw: () => chemBond(CHEM_BOND, 1, { vertical: true }) },
+  { id: 'bondDown', tab: 'bonds', name: 'لأسفل', draw: () => chemBond(CHEM_BOND, 1, { vertical: true }) },
+
+  // ---- حلقات ----
+  { id: 'ringBenzene', tab: 'rings', name: 'حلقة بنزين', draw: () => chemRing(6, CHEM_BOND, { doubleBonds: true }) },
+  { id: 'ringAromatic', tab: 'rings', name: 'حلقة عطرية', draw: () => chemRing(6, CHEM_BOND, { aromaticCircle: true }) },
+  { id: 'ringHex', tab: 'rings', name: 'سيكلوهكسان', draw: () => chemRing(6, CHEM_BOND) },
+  { id: 'ringPent', tab: 'rings', name: 'سيكلوبنتان', draw: () => chemRing(5, CHEM_BOND) },
+  { id: 'ringBut', tab: 'rings', name: 'سيكلوبيوتان', draw: () => chemRing(4, CHEM_BOND) },
+
+  // ---- سلاسل ----
+  { id: 'chain3', tab: 'chains', name: 'متعرج ٣ ذرات', draw: () => chemZigzag(3) },
+  { id: 'chain4', tab: 'chains', name: 'متعرج ٤ ذرات', draw: () => chemZigzag(4) },
+  { id: 'chain5', tab: 'chains', name: 'متعرج ٥ ذرات', draw: () => chemZigzag(5) },
+  { id: 'chainStraight', tab: 'chains', name: 'سلسلة مستقيمة', draw: () => chemStraight(CHEM_BOND * 3) },
+  { id: 'branchMethyl', tab: 'chains', name: 'فرع ميثيل', draw: () => chemBranch('methyl') },
+  { id: 'branchEthyl', tab: 'chains', name: 'فرع إيثيل', draw: () => chemBranch('ethyl') },
+  { id: 'branchChain', tab: 'chains', name: 'سلسلة متفرعة', draw: () => chemBranch('chain') },
+
+  // ---- مجموعات وظيفية ----
+  { id: 'gOH', tab: 'groups', name: 'هيدروكسيل', text: 'OH' },
+  { id: 'gCHO', tab: 'groups', name: 'ألدهيد', text: 'CHO' },
+  { id: 'gCOOH', tab: 'groups', name: 'كربوكسيل', text: 'COOH' },
+  { id: 'gNH2', tab: 'groups', name: 'أمين', text: 'NH₂' },
+  { id: 'gNO2', tab: 'groups', name: 'نيترو', text: 'NO₂' },
+  { id: 'gCO', tab: 'groups', name: 'كربونيل', text: 'C=O' },
+  { id: 'gCOO', tab: 'groups', name: 'إستر', text: 'COO' },
+  { id: 'gOCH3', tab: 'groups', name: 'ميثوكسي', text: 'OCH₃' },
+  { id: 'gCN', tab: 'groups', name: 'نيترايل', text: 'CN' },
+  { id: 'gSH', tab: 'groups', name: 'ثيول', text: 'SH' },
+  { id: 'gSO3H', tab: 'groups', name: 'سلفونيك', text: 'SO₃H' },
+  { id: 'gF', tab: 'groups', name: 'فلور', text: 'F' },
+  { id: 'gCl', tab: 'groups', name: 'كلور', text: 'Cl' },
+  { id: 'gBr', tab: 'groups', name: 'بروم', text: 'Br' },
+  { id: 'gI', tab: 'groups', name: 'يود', text: 'I' },
+  { id: 'gCH3', tab: 'groups', name: 'ميثيل', text: 'CH₃' },
+  { id: 'gC2H5', tab: 'groups', name: 'إيثيل', text: 'C₂H₅' },
+
+  // ---- أسهم ----
+  { id: 'arrowReact', tab: 'arrows', name: 'سهم تفاعل', draw: () => chemArrow(90) },
+  { id: 'arrowEq', tab: 'arrows', name: 'سهم اتزان', draw: () => chemArrow(90, { equilibrium: true }) },
+  { id: 'arrowCond', tab: 'arrows', name: 'سهم بظروف', draw: () => chemArrow(120, { tall: true }) },
+  { id: 'arrowUp', tab: 'arrows', name: 'سهم تصاعدي', draw: () => chemArrow(80, { vertical: true }) },
+
+  // ---- شحنات ورموز ----
+  { id: 'chargePlus', tab: 'symbols', name: 'شحنة +', draw: () => chemCharge('plus') },
+  { id: 'chargeMinus', tab: 'symbols', name: 'شحنة −', draw: () => chemCharge('minus') },
+  { id: 'electron', tab: 'symbols', name: 'إلكترون', draw: () => chemCharge('dot') },
+  { id: 'deltaPlus', tab: 'symbols', name: 'δ+', text: 'δ+' },
+  { id: 'deltaMinus', tab: 'symbols', name: 'δ−', text: 'δ−' },
+  { id: 'bracketRound', tab: 'symbols', name: 'أقواس ( )', draw: () => chemBracket('round') },
+  { id: 'bracketSquare', tab: 'symbols', name: 'أقواس [ ]', draw: () => chemBracket('square') },
+  { id: 'atomC', tab: 'symbols', name: 'كربون', text: 'C' },
+  { id: 'atomH', tab: 'symbols', name: 'هيدروجين', text: 'H' },
+  { id: 'atomO', tab: 'symbols', name: 'أكسجين', text: 'O' },
+  { id: 'atomN', tab: 'symbols', name: 'نيتروجين', text: 'N' },
+  { id: 'atomS', tab: 'symbols', name: 'كبريت', text: 'S' },
+  { id: 'atomP', tab: 'symbols', name: 'فوسفور', text: 'P' },
+  { id: 'atomCl', tab: 'symbols', name: 'كلور', text: 'Cl' },
+];
+
+function chemKeyById(id) {
+  return CHEM_KEYS.find((k) => k.id === id) || null;
+}
+
+// The small picture on a key: the same drawing, fitted into the key.
+function chemFit(shape, maxW, maxH) {
+  const s = Math.min(maxW / shape.w, maxH / shape.h, 1.4);
+  return shape.svg
+    .replace(/^<svg([^>]*)width="[^"]*"/, '<svg$1width="' + chemNum(shape.w * s) + '"')
+    .replace(/^<svg([^>]*)height="[^"]*"/, '<svg$1height="' + chemNum(shape.h * s) + '"');
+}
+
+// ---------- the keyboard panel ----------
+
+let chemPanel = null;
+let chemHeadEl = null;
+let chemBodyEl = null;
+let chemTabsEl = null;
+let chemOpen = false;
+let chemDrag = null;
+let chemTab = 'bonds';
+let chemLangBuilt = '';
+let chemPlaced = 0;
+
+function chemSetup() {
+  if (chemPanel) return;
+  const bar = document.querySelector('.editor-toolbar');
+  if (bar && !document.getElementById('btn-chem')) {
+    const btn = document.createElement('button');
+    btn.className = 'icon-btn';
+    btn.id = 'btn-chem';
+    btn.type = 'button';
+    btn.title = L('كيمياء عضوية — روابط وحلقات ومجموعات', 'Organic chemistry — bonds, rings and groups');
+    btn.setAttribute('aria-label', btn.title);
+    btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M12 2.6l7.6 4.4v8.8L12 21.4l-7.6-5.6V7z"/><circle cx="12" cy="12" r="3.1"/></svg>';
+    btn.addEventListener('click', () => chemShow(!chemOpen));
+    const tkBtn = document.getElementById('btn-tashkeel');
+    if (tkBtn && tkBtn.parentNode) tkBtn.parentNode.insertBefore(btn, tkBtn.nextSibling);
+    else bar.appendChild(btn);
+  }
+  buildChemPanel();
+  let wasOpen = '0';
+  let savedTab = '';
+  try {
+    wasOpen = localStorage.getItem(CHEM_OPEN_KEY) || '0';
+    savedTab = localStorage.getItem(CHEM_TAB_KEY) || '';
+  } catch (error) { /* private mode */ }
+  if (savedTab && CHEM_TABS.some((tab) => tab.id === savedTab)) chemTab = savedTab;
+  const tkBtn = document.getElementById('btn-tashkeel');
+  if (tkBtn) tkBtn.addEventListener('click', () => setTimeout(chemAvoid, 60));
+  const covBtn = document.getElementById('btn-covers');
+  if (covBtn) covBtn.addEventListener('click', () => setTimeout(chemAvoid, 120));
+  if (wasOpen === '1') chemShow(true);
+  window.addEventListener('resize', () => { if (chemOpen) chemRefit(); });
+}
+
+function buildChemPanel() {
+  const panel = document.createElement('div');
+  panel.className = 'chem-panel';
+  panel.id = 'chem-panel';
+  panel.hidden = true;
+  panel.setAttribute('role', 'toolbar');
+  panel.setAttribute('aria-label', L('كيبورد الكيمياء العضوية', 'Organic chemistry keyboard'));
+
+  const head = document.createElement('div');
+  head.className = 'chem-head';
+  const title = document.createElement('span');
+  title.className = 'chem-title';
+  title.id = 'chem-title';
+  const hint = document.createElement('span');
+  hint.className = 'chem-hint';
+  hint.id = 'chem-hint';
+  const close = document.createElement('button');
+  close.className = 'chem-close';
+  close.type = 'button';
+  close.title = L('قفل كيبورد الكيمياء', 'Close the chemistry keyboard');
+  close.textContent = '✕';
+  close.addEventListener('click', () => chemShow(false));
+  head.append(title, hint, close);
+
+  const tabs = document.createElement('div');
+  tabs.className = 'chem-tabs';
+  tabs.id = 'chem-tabs';
+
+  const body = document.createElement('div');
+  body.className = 'chem-body';
+  body.id = 'chem-body';
+
+  panel.append(head, tabs, body);
+  document.body.appendChild(panel);
+
+  head.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('.chem-close')) return;
+    const rect = panel.getBoundingClientRect();
+    chemDrag = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
+    try { head.setPointerCapture(e.pointerId); } catch (error) { /* ignore */ }
+    e.preventDefault();
+  });
+  head.addEventListener('pointermove', (e) => {
+    if (!chemDrag) return;
+    chemMoveTo(e.clientX - chemDrag.dx, e.clientY - chemDrag.dy);
+  });
+  const stopDrag = (e) => {
+    if (!chemDrag) return;
+    chemDrag = null;
+    try { head.releasePointerCapture(e.pointerId); } catch (error) { /* ignore */ }
+    chemSavePos();
+  };
+  head.addEventListener('pointerup', stopDrag);
+  head.addEventListener('pointercancel', stopDrag);
+
+  chemPanel = panel;
+  chemHeadEl = head;
+  chemTabsEl = tabs;
+  chemBodyEl = body;
+  chemApplyLang();
+}
+
+function chemApplyLang() {
+  const title = document.getElementById('chem-title');
+  const hint = document.getElementById('chem-hint');
+  if (title) title.textContent = L('كيمياء عضوية', 'Organic chemistry');
+  if (hint) hint.textContent = L('دوسي على الرمز ينزل على الصفحة، وبعدين حركيه', 'Tap a symbol to drop it on the page, then move it');
+  chemLangBuilt = getLang();
+  chemRenderTabs();
+  chemRenderKeys();
+  chemRefit();
+}
+
+function chemRenderTabs() {
+  if (!chemTabsEl) return;
+  chemTabsEl.innerHTML = '';
+  CHEM_TABS.forEach((tab) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chem-tab' + (tab.id === chemTab ? ' active' : '');
+    b.dataset.tab = tab.id;
+    b.textContent = L(tab.name, tab.name);
+    b.addEventListener('click', () => chemSetTab(tab.id));
+    chemTabsEl.appendChild(b);
+  });
+}
+
+function chemSetTab(id) {
+  chemTab = id;
+  try { localStorage.setItem(CHEM_TAB_KEY, id); } catch (error) { /* private mode */ }
+  if (chemTabsEl) {
+    chemTabsEl.querySelectorAll('.chem-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === id));
+  }
+  chemRenderKeys();
+  chemRefit();
+}
+
+// A longer tab makes the panel taller; without this it would grow off the bottom of the
+// screen when it was already sitting low.
+function chemRefit() {
+  if (!chemPanel || chemPanel.hidden) return;
+  const left = parseInt(chemPanel.style.left, 10) || 0;
+  const top = parseInt(chemPanel.style.top, 10) || 0;
+  chemMoveTo(left, top);
+}
+
+function chemRenderKeys() {
+  if (!chemBodyEl) return;
+  chemBodyEl.innerHTML = '';
+  const grid = document.createElement('div');
+  grid.className = 'chem-grid';
+  CHEM_KEYS.filter((key) => key.tab === chemTab).forEach((key) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chem-key';
+    b.dataset.key = key.id;
+    b.title = key.name;
+    const preview = document.createElement('span');
+    preview.className = 'chem-prev';
+    if (key.text) {
+      preview.classList.add('chem-prev-text');
+      preview.textContent = key.text;
+    } else {
+      try {
+        preview.innerHTML = chemFit(key.draw(), 44, 34);
+      } catch (error) { preview.textContent = key.name; }
+    }
+    const name = document.createElement('span');
+    name.className = 'chem-name';
+    name.textContent = key.name;
+    b.append(preview, name);
+    chemPress(b, () => { chemPlace(key); chemFlash(b); });
+    grid.appendChild(b);
+  });
+  chemBodyEl.appendChild(grid);
+  chemBodyEl.scrollTop = 0;
+}
+
+// A key acts on pointerdown and cancels the default, so the tap lands at once and the
+// panel never steals the caret from a text box being edited.
+function chemPress(btn, action) {
+  let lastPointer = 0;
+  btn.addEventListener('pointerdown', (e) => {
+    lastPointer = Date.now();
+    e.preventDefault();
+    e.stopPropagation();
+    action();
+  });
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    if (Date.now() - lastPointer < 900) return;
+    action();
+  });
+}
+
+function chemFlash(btn) {
+  if (!btn) return;
+  btn.classList.add('chem-hit');
+  setTimeout(() => btn.classList.remove('chem-hit'), 170);
+}
+
+function chemShow(on) {
+  if (!chemPanel) return;
+  chemOpen = Boolean(on);
+  chemPanel.hidden = !chemOpen;
+  const btn = document.getElementById('btn-chem');
+  if (btn) btn.classList.toggle('active', chemOpen);
+  if (chemOpen) {
+    if (chemLangBuilt !== getLang()) chemApplyLang();
+    chemPlacePanel();
+    chemAvoid();
+  }
+  try { localStorage.setItem(CHEM_OPEN_KEY, chemOpen ? '1' : '0'); } catch (error) { /* private mode */ }
+}
+
+function chemSavedPos() {
+  try {
+    const raw = localStorage.getItem(CHEM_POS_KEY);
+    if (!raw) return null;
+    const pos = JSON.parse(raw);
+    if (pos && typeof pos.left === 'number' && typeof pos.top === 'number') return pos;
+  } catch (error) { /* private mode */ }
+  return null;
+}
+
+function chemPlacePanel() {
+  if (!chemPanel) return;
+  const saved = chemSavedPos();
+  if (saved) { chemMoveTo(saved.left, saved.top); return; }
+  const pagesBar = document.getElementById('pages-bar');
+  const barH = pagesBar ? pagesBar.getBoundingClientRect().height : 90;
+  const toolbar = document.querySelector('.editor-toolbar');
+  const toolsW = toolbar && !document.querySelector('.editor-shell').classList.contains('tools-hidden')
+    ? toolbar.getBoundingClientRect().width : 0;
+  const w = chemPanel.offsetWidth || 400;
+  const h = chemPanel.offsetHeight || 380;
+  let left = window.innerWidth - w - toolsW - 14;
+  const dock = document.getElementById('pic-dock');
+  if (dock && !dock.hidden) {
+    const beside = dock.getBoundingClientRect().left - w - 12;
+    if (beside > 8) left = Math.min(left, beside);
+  }
+  const tk = document.getElementById('tk-panel');
+  if (tk && !tk.hidden) {
+    const r = tk.getBoundingClientRect();
+    const beside = r.left - w - 12;
+    if (beside > 8) left = Math.min(left, beside);
+  }
+  chemMoveTo(left, window.innerHeight - h - barH - 16);
+}
+
+// The tashkeel keyboard and the picture library can be opened after this one; if the
+// cards land on top of each other, this one steps aside so both stay usable.
+function chemAvoid() {
+  if (!chemPanel || chemPanel.hidden) return;
+  const mine = chemPanel.getBoundingClientRect();
+  let left = mine.left;
+  let top = mine.top;
+  ['tk-panel', 'pic-dock'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el || el.hidden) return;
+    const theirs = el.getBoundingClientRect();
+    if (theirs.width < 40 || theirs.height < 40) return;
+    const apart = left >= theirs.right || left + mine.width <= theirs.left
+      || top >= theirs.bottom || top + mine.height <= theirs.top;
+    if (apart) return;
+    const beside = theirs.left - mine.width - 12;
+    if (beside > 8) { left = beside; return; }
+    const above = theirs.top - mine.height - 12;
+    if (above > 8) top = above;
+  });
+  if (Math.abs(left - mine.left) > 1 || Math.abs(top - mine.top) > 1) chemMoveTo(left, top);
+}
+
+function chemMoveTo(left, top) {
+  if (!chemPanel) return;
+  const w = chemPanel.offsetWidth || 380;
+  const h = chemPanel.offsetHeight || 320;
+  const pagesBar = document.getElementById('pages-bar');
+  const barH = pagesBar ? pagesBar.getBoundingClientRect().height : 0;
+  const maxLeft = Math.max(6, window.innerWidth - w - 6);
+  const maxTop = Math.max(6, window.innerHeight - h - barH - 6);
+  chemPanel.style.left = Math.min(Math.max(6, left), maxLeft) + 'px';
+  chemPanel.style.top = Math.min(Math.max(6, top), maxTop) + 'px';
+}
+
+function chemSavePos() {
+  if (!chemPanel) return;
+  try {
+    localStorage.setItem(CHEM_POS_KEY, JSON.stringify({
+      left: parseInt(chemPanel.style.left, 10) || 0,
+      top: parseInt(chemPanel.style.top, 10) || 0,
+    }));
+  } catch (error) { /* private mode */ }
+}
+
+// ---------- putting a symbol on the page ----------
+
+// The middle of the part of the page she can actually see, moved on a little each time
+// so two taps on the same key never hide one symbol under the other.
+function chemSpot(w, h) {
+  const { w: pageW, h: pageH } = pagePx();
+  let cx = pageW / 2;
+  let cy = pageH / 2;
+  const el = canvas && (canvas.upperCanvasEl || canvas.el);
+  const area = document.getElementById('canvas-area');
+  if (el && area && canvas.viewportTransform) {
+    const r = el.getBoundingClientRect();
+    const a = area.getBoundingClientRect();
+    const left = Math.max(r.left, a.left);
+    const right = Math.min(r.right, a.right);
+    const top = Math.max(r.top, a.top);
+    const bottom = Math.min(r.bottom, a.bottom);
+    if (right > left && bottom > top) {
+      const p = fabric.util.transformPoint(
+        { x: (left + right) / 2 - r.left, y: (top + bottom) / 2 - r.top },
+        fabric.util.invertTransform(canvas.viewportTransform),
+      );
+      cx = p.x;
+      cy = p.y;
+    }
+  }
+  const step = (chemPlaced % 6) * 16;
+  chemPlaced += 1;
+  let x = cx + step - w / 2;
+  let y = cy + step - h / 2;
+  x = Math.min(Math.max(4, x), Math.max(4, pageW - w - 4));
+  y = Math.min(Math.max(4, y), Math.max(4, pageH - h - 4));
+  return { left: x, top: y };
+}
+
+function chemFinish(obj, key) {
+  obj.set({ originX: 'left', originY: 'top' });
+  obj._chem = key.id;
+  obj.name = key.name;
+  obj.setCoords();
+  canvas.add(obj);
+  setTool('select');
+  canvas.setActiveObject(obj);
+  canvas.requestRenderAll();
+  syncProps();
+  scheduleSave();
+  toast(L(key.name + ' نزل على الصفحة — حركيه من مكانه', key.name + ' added — move it where you want'));
+}
+
+function chemPlace(key) {
+  if (!currentPage || !canvas) {
+    toast(L('افتحي صفحة الأول', 'Open a page first'), true);
+    return;
+  }
+  if (key.text) {
+    const label = new fabric.IText(key.text, {
+      left: 0,
+      top: 0,
+      fontFamily: DEFAULT_FONT,
+      fontSize: CHEM_FONT,
+      fill: '#000000',
+      direction: 'ltr',
+      textAlign: 'left',
+      lineHeight: 1.05,
+      charSpacing: 0,
+      splitByGrapheme: false,
+    });
+    const at = chemSpot(label.width, label.height);
+    label.set({ left: at.left, top: at.top });
+    chemFinish(label, key);
+    return;
+  }
+  let shape;
+  try {
+    shape = key.draw();
+  } catch (error) {
+    toast(L('مقدرناش نرسم الرمز ده', 'That symbol could not be drawn'), true);
+    return;
+  }
+  fabric.loadSVGFromString(shape.svg, (objects, options) => {
+    if (!objects || !objects.length) {
+      toast(L('مقدرناش نرسم الرمز ده', 'That symbol could not be drawn'), true);
+      return;
+    }
+    const obj = objects.length === 1 ? objects[0] : fabric.util.groupSVGElements(objects, options);
+    const at = chemSpot(obj.width || shape.w, obj.height || shape.h);
+    obj.set({ left: at.left, top: at.top });
+    chemFinish(obj, key);
+  });
+}
+
+// ---------- a symbol on the page ----------
+
+function chemParts(obj) {
+  return obj && obj.getObjects ? obj.getObjects() : [obj];
+}
+
+function chemIsLabel(part) {
+  return Boolean(part) && (part.type === 'i-text' || part.type === 'text' || part.type === 'textbox');
+}
+
+function chemColorOf(obj) {
+  const parts = chemParts(obj).filter(Boolean);
+  for (let i = 0; i < parts.length; i += 1) {
+    if (chemIsLabel(parts[i])) return parts[i].fill || '#000000';
+    if (parts[i].stroke && parts[i].stroke !== 'none') return parts[i].stroke;
+  }
+  return '#000000';
+}
+
+let chemColorTimer = null;
+
+// The colour picker fires on every move, so the undo step is written once the picking
+// stops instead of once per shade.
+function chemRecolor(obj, color) {
+  chemParts(obj).forEach((part) => {
+    if (!part) return;
+    if (chemIsLabel(part)) { part.set('fill', color); return; }
+    const stroked = part.stroke && part.stroke !== 'none';
+    if (stroked) part.set('stroke', color);
+    if (part.fill && part.fill !== 'none' && !stroked) part.set('fill', color);
+  });
+  obj.dirty = true;
+  canvas.requestRenderAll();
+  scheduleSave();
+  clearTimeout(chemColorTimer);
+  chemColorTimer = setTimeout(() => pushHistory(), 420);
+}
+
+const CHEM_ARROWS = ['arrowReact', 'arrowEq', 'arrowCond', 'arrowUp'];
+
+function chemPropsPanel(panel, obj) {
+  panel.appendChild(propRow(L('لون الرسم', 'Drawing colour'), colorInput(chemColorOf(obj), (v) => chemRecolor(obj, v))));
+  if (CHEM_ARROWS.indexOf(obj._chem) < 0) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'prop-btns';
+  wrap.appendChild(miniBtn(L('ظروف فوق وتحت السهم', 'Conditions on the arrow'), () => chemArrowConditions(obj), false,
+    L('يحط مربعي نص جاهزين للظروف فوق السهم وتحته', 'Drops two ready text boxes for the conditions above and below')));
+  panel.appendChild(propRow(L('ظروف التفاعل', 'Reaction conditions'), wrap));
+}
+
+// Two text boxes that sit on the two sides of the arrow, with a word in them that typing
+// replaces. They are ordinary text boxes: they move, edit and delete like any other.
+function chemArrowConditions(obj) {
+  if (!obj || !canvas) return;
+  const box = obj.getBoundingRect(true, true);
+  const { h: pageH } = pagePx();
+  const word = L('الظروف', 'conditions');
+  const make = (top, originY) => {
+    const t = new fabric.IText(word, {
+      left: box.left + box.width / 2,
+      top: Math.min(Math.max(6, top), pageH - 34),
+      originX: 'center',
+      originY,
+      fontFamily: DEFAULT_FONT,
+      fontSize: 20,
+      fill: '#6b6285',
+      direction: getLang() === 'ar' ? 'rtl' : 'ltr',
+      textAlign: 'center',
+      name: L('ظروف التفاعل', 'Reaction conditions'),
+    });
+    t._chem = 'conditions';
+    t._chemPlaceholder = word;
+    canvas.add(t);
+    return t;
+  };
+  const above = make(box.top - 6, 'bottom');
+  make(box.top + box.height + 6, 'top');
+  setTool('select');
+  canvas.setActiveObject(above);
+  // Straight into typing: the word is already selected, so the first letter replaces it.
+  try { above.enterEditing(); above.selectAll(); } catch (error) { /* older fabric */ }
+  canvas.requestRenderAll();
+  syncProps();
+  scheduleSave();
+  toast(L('اكتبي الظروف فوق السهم أو تحته', 'Type the conditions above or below the arrow'));
+}
+
+// The word in a fresh conditions box is already selected, so the first letter typed
+// replaces it instead of being added after it.
+function chemPlaceholderSelect() {
+  if (!canvas) return;
+  canvas.on('editing:entered', (opt) => {
+    const target = opt && opt.target;
+    if (!target || !target._chemPlaceholder) return;
+    if (target.text !== target._chemPlaceholder) return;
+    try { target.selectAll(); } catch (error) { /* older fabric */ }
+  });
+}
 
 // ---------- PDF import: editable text instead of a flat picture ----------
 // The picker still lists the pages; this asks what to do with them. "Text" runs the
