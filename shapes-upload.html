@@ -43,7 +43,7 @@
 <body>
 <div class="wrap">
   <h1>رفع صور لمكتبة الصور</h1>
-  <p class="sub">ارفعي أي صور من جهازك لمكتبة الصور في المحرر. بتقبلي صور مباشرة أو ملفات zip (واحد أو أكتر، ومختلطين). التصنيف بيتاخد من اسم الفولدر جوه الـzip لو موجود (زي <span dir="ltr">p1/الفيزياء/…</span>)، وإلا من الخانة اللي تحت. الصور الكبيرة بتتصغّر تلقائيًا، والصور اللي بنفس الاسم بتتخطى، وبعد كل رفع الصفحة بتتأكد إن الصورة اتخزنت فعلًا.</p>
+  <p class="sub">لو الحزمة فيها ملف <span dir="ltr">names.csv</span> (أعمدة: file,title,category,sub) فالعناوين والتصنيفات بتتاخد منه بالعربي الصح. غير كده التصنيف بيتاخد من اسم الفولدر جوه الـzip. ارفعي أي صور من جهازك لمكتبة الصور في المحرر. بتقبلي صور مباشرة أو ملفات zip (واحد أو أكتر، ومختلطين). التصنيف بيتاخد من اسم الفولدر جوه الـzip لو موجود (زي <span dir="ltr">p1/الفيزياء/…</span>)، وإلا من الخانة اللي تحت. الصور الكبيرة بتتصغّر تلقائيًا، والصور اللي بنفس الاسم بتتخطى، وبعد كل رفع الصفحة بتتأكد إن الصورة اتخزنت فعلًا.</p>
 
   <div class="card" id="login">
     <label for="u">اسم المستخدم (الأدمن)</label>
@@ -86,21 +86,40 @@ let token = '';
 let existing = new Set();
 let busy = false;
 
-function api(path, body) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function apiOnce(path, body) {
   const headers = { 'content-type': 'application/json' };
   if (token) headers.authorization = 'Bearer ' + token;
-  return fetch(path, {
+  const res = await fetch(path, {
     method: body === undefined ? 'GET' : 'POST',
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
     cache: 'no-store',
-  }).then(async (res) => {
-    let data = null;
-    try { data = await res.json(); } catch (e) { data = null; }
-    if (res.status === 401) throw new Error('401');
-    if (!data) throw new Error('رد السيرفر مش مفهوم (' + res.status + ')');
-    return data;
   });
+  let data = null;
+  try { data = await res.json(); } catch (e) { data = null; }
+  if (res.status === 401) throw new Error('401');
+  if (!data) throw new Error('رد السيرفر مش مفهوم (' + res.status + ')');
+  return data;
+}
+
+// A dropped connection or a busy server used to stop a whole batch at one image.
+// Every request now retries twice with a short pause before it is counted as failed.
+async function api(path, body) {
+  let last = null;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      return await apiOnce(path, body);
+    } catch (error) {
+      if (error.message === '401') throw error;
+      last = error;
+      const transient = /Failed to fetch|NetworkError|load failed|network|timeout|رد السيرفر مش مفهوم \(5/i.test(String(error.message || ''));
+      if (!transient || attempt === 3) break;
+      await sleep(900 * attempt);
+    }
+  }
+  throw last;
 }
 
 function say(text, cls) { const el = $('#status'); el.className = cls || ''; el.textContent = text; }
@@ -198,7 +217,15 @@ async function openZip(file) {
     const base = name.split('/').pop().normalize('NFC');
     if (!map.has(base)) map.set(base, { method, csize, lho, path: name });
   }
-  return { buf, dv, map };
+  let names = new Map();
+  const csv = [...map.entries()].find(([base]) => /^names\.csv$/i.test(base));
+  if (csv) {
+    try {
+      const bytes = await readEntry({ buf, dv }, csv[1]);
+      names = readNames(new TextDecoder('utf-8', { fatal: false }).decode(bytes));
+    } catch (e) { names = new Map(); }
+  }
+  return { buf, dv, map, names };
 }
 
 async function readEntry(zip, entry) {
@@ -319,6 +346,50 @@ function decodeEntryName(bytes) {
   return demojibake(dos.indexOf('\uFFFD') < 0 ? dos : utf8);
 }
 
+
+// ---------- names.csv inside a zip ----------
+// A zip may carry names.csv (file,title,category,sub). When it does, the Arabic title and
+// the category come from it, so no file name or folder name has to be decoded at all.
+function parseCsv(text) {
+  const rows = [];
+  let row = [], field = '', quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { field += '"'; i += 1; } else quoted = false;
+      } else field += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',') { row.push(field); field = ''; }
+    else if (ch === '\n') { row.push(field); rows.push(row); row = []; field = ''; }
+    else if (ch !== '\r') field += ch;
+  }
+  if (field.length || row.length) { row.push(field); rows.push(row); }
+  return rows;
+}
+
+function readNames(text) {
+  const rows = parseCsv(String(text || '').replace(/^\uFEFF/, ''));
+  if (!rows.length) return new Map();
+  const header = rows[0].map((h) => String(h).trim().toLowerCase());
+  const iFile = header.indexOf('file');
+  const iTitle = header.indexOf('title');
+  const iCat = header.indexOf('category');
+  const iSub = header.indexOf('sub');
+  if (iFile < 0 || iTitle < 0) return new Map();
+  const map = new Map();
+  rows.slice(1).forEach((row) => {
+    const file = String(row[iFile] || '').trim();
+    if (!file) return;
+    map.set(file.toLowerCase(), {
+      title: String(row[iTitle] || '').trim(),
+      category: iCat >= 0 ? String(row[iCat] || '').trim() : '',
+      sub: iSub >= 0 ? String(row[iSub] || '').trim() : '',
+    });
+  });
+  return map;
+}
+
 function cleanPart(value) {
   return String(value || '').replace(/·/g, '-').replace(/\s+/g, ' ').trim();
 }
@@ -348,10 +419,11 @@ function categoryFromPath(path, fallback) {
   return cleanPart(fallback) || 'صوري';
 }
 
-function makeTitle(category, name) {
+function makeTitle(category, name, sub) {
   const cat = cleanPart(category) || 'صوري';
+  const middle = cleanPart(sub);
   const base = cleanPart(name) || 'صورة';
-  return (cat + PIC_SEP + base).slice(0, 80);
+  return (middle ? (cat + PIC_SEP + middle + PIC_SEP + base) : (cat + PIC_SEP + base)).slice(0, 80);
 }
 
 function imageKind(name, type) {
@@ -374,20 +446,22 @@ async function collect(files, fallbackCategory) {
         const kind = imageKind(base, '');
         if (!kind) return;
         inside += 1;
+        const known = zip.names && zip.names.get(base.toLowerCase());
         items.push({
-          name: niceName(base),
+          name: known && known.title ? known.title : niceName(base),
           fileName: base,
           kind,
           zip,
           entry,
-          category: categoryFromPath(entry.path, fallbackCategory),
+          category: known && known.category ? cleanPart(known.category) : categoryFromPath(entry.path, fallbackCategory),
+          sub: known && known.sub ? known.sub : '',
         });
       });
       if (!inside) skipped.push(file.name + ' — مفيش صور جواه');
     } else {
       const kind = imageKind(file.name, file.type);
       if (!kind) { skipped.push(file.name + ' — مش صورة مدعومة'); continue; }
-      items.push({ name: niceName(file.name), fileName: file.name, kind, file, category: cleanPart(fallbackCategory) || 'صوري' });
+      items.push({ name: niceName(file.name), fileName: file.name, kind, file, category: cleanPart(fallbackCategory) || 'صوري', sub: '' });
     }
   }
   return { items, skipped };
@@ -475,7 +549,7 @@ $('#go').addEventListener('click', async () => {
     let done = 0;
     for (const item of items) {
       done += 1;
-      const title = makeTitle(item.category, item.name);
+      const title = makeTitle(item.category, item.name, item.sub);
       if (existing.has(title)) { skippedCount += 1; tally(item.category, 'skipped'); progress(done, items.length); continue; }
       say('بترفع ' + done + ' من ' + items.length + ' — ' + item.category + ' · ' + item.name);
       try {
