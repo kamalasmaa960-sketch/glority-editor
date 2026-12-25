@@ -14,6 +14,19 @@ function unhex(s) {
   for (let i = 0; i < out.length; i++) out[i] = parseInt(s.substr(i * 2, 2), 16);
   return out;
 }
+// D1 hands a BLOB column back as a plain array of numbers, not as an ArrayBuffer
+// (cloudflare/workers-sdk#8642), and `new Response(array)` is not a body. Everything
+// that comes out of the database as bytes goes through here first.
+function toBytes(value) {
+  if (!value) return new Uint8Array(0);
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  if (Array.isArray(value)) return Uint8Array.from(value);
+  if (typeof value === 'object' && typeof value.length === 'number') {
+    try { return Uint8Array.from(value); } catch (e) { return new Uint8Array(0); }
+  }
+  return new Uint8Array(0);
+}
 async function sha256(text) {
   return hex(await crypto.subtle.digest('SHA-256', enc.encode(text)));
 }
@@ -821,12 +834,14 @@ async function handleUser(env, request, path, ip) {
     if (local) {
       let img;
       try {
-        img = await env.DB.prepare('SELECT mime, bytes FROM cover_images WHERE id = ?').bind(parseInt(local[1], 10)).first();
+        img = await env.DB.prepare('SELECT mime, bytes, length(bytes) AS n FROM cover_images WHERE id = ?').bind(parseInt(local[1], 10)).first();
       } catch (e) {
         return fail(503, 'no_sql', 'شغّلي ملف glority-sql-8 في D1 عشان الصور المرفوعة تشتغل');
       }
       if (!img) return fail(404, 'none', 'الصورة المرفوعة مش موجودة');
-      return new Response(img.bytes, { headers: { 'content-type': img.mime || 'image/jpeg', 'cache-control': 'private, max-age=3600' } });
+      const raw = toBytes(img.bytes);
+      if (!raw.byteLength) return fail(500, 'empty', 'الصورة دي محفوظة من غير بيانات — ارفعيها تاني');
+      return new Response(raw, { headers: { 'content-type': img.mime || 'image/jpeg', 'cache-control': 'private, max-age=3600' } });
     }
     let upstream;
     const target = normalizeImageUrl(row.url);
@@ -1124,15 +1139,26 @@ async function handleAdmin(env, request, path, ip) {
     if (!b64) return fail(400, 'bad_file', 'مفيش صورة');
     let bytes;
     try { bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)); } catch (e) { return fail(400, 'bad_file', 'الصورة مش مقروءة'); }
-    if (bytes.byteLength > 3 * 1024 * 1024) return fail(413, 'big', 'الصورة أكبر من ٣ ميجا — صغّريها الأول');
+    bytes = toBytes(bytes);
+    if (!bytes.byteLength) return fail(400, 'bad_file', 'الصورة وصلت فاضية — جرّبي ترفعيها تاني');
+    // D1 refuses a string or a BLOB bigger than 2 MB, so anything close to it is refused
+    // here with a reason the control panel can show instead of a broken picture later.
+    if (bytes.byteLength > 1900000) return fail(413, 'big', 'الصورة كبيرة على قاعدة البيانات (الحد ٢ ميجا) — صغّريها الأول');
     try {
       const ins = await env.DB.prepare('INSERT INTO cover_images (name, mime, bytes, created_at) VALUES (?, ?, ?, ?)')
         .bind(clean(data.name, 120) || 'cover', mime, bytes, Date.now()).run();
       const id = ins.meta && ins.meta.last_row_id ? ins.meta.last_row_id : null;
       if (!id) return fail(500, 'save', 'مقدرتش أحفظ الصورة');
-      return json({ ok: true, url: 'local:' + id, id });
+      // Read it back: a row saved without its bytes looks fine in the library but shows a
+      // broken picture, so it is removed here and reported instead of kept.
+      const back = await env.DB.prepare('SELECT length(bytes) AS n FROM cover_images WHERE id = ?').bind(id).first();
+      if (!back || Number(back.n) !== bytes.byteLength) {
+        try { await env.DB.prepare('DELETE FROM cover_images WHERE id = ?').bind(id).run(); } catch (e2) { /* ignore */ }
+        return fail(500, 'save_empty', 'الصورة محصلتش كاملة في قاعدة البيانات (' + (back ? back.n : '؟') + ' من ' + bytes.byteLength + ' بايت) — جرّبي ترفعيها تاني');
+      }
+      return json({ ok: true, url: 'local:' + id, id, bytes: bytes.byteLength });
     } catch (e) {
-      return fail(503, 'no_sql', 'شغّلي ملف glority-sql-8 في D1 الأول عشان رفع الصور يشتغل');
+      return fail(503, 'no_sql', 'الصورة مش اتحفظت: ' + (e && e.message ? String(e.message).slice(0, 160) : 'شغّلي ملف glority-sql-8 في D1'));
     }
   }
 
