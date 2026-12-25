@@ -67,6 +67,8 @@
     <div class="hint">تقدري تختاري صور وملفات zip مع بعض. الـzip بيتفك جوه المتصفح — مش محتاجة برنامج على التابلت.</div>
 
     <button id="go" disabled>ابدأ الرفع</button>
+    <button id="fix" class="ghost">تصحيح العناوين المشوّشة</button>
+    <div class="hint">لو صور قديمة اتخزنت بعناوين باينة كده «┘àÏ╣ÏºÏ»┘äÏºÏ¬»، اضغطي الزرار ده وهيترجع لعربيها. مش بيغيّر الصور نفسها.</div>
     <div class="bar" id="barWrap" hidden><i id="bar"></i></div>
     <div id="status"></div>
     <div id="detail"></div>
@@ -190,7 +192,7 @@ async function openZip(file) {
     const elen = dv.getUint16(off + 30, true);
     const clen = dv.getUint16(off + 32, true);
     const lho = dv.getUint32(off + 42, true);
-    const name = new TextDecoder('utf-8').decode(buf.subarray(off + 46, off + 46 + nlen));
+    const name = decodeEntryName(buf.subarray(off + 46, off + 46 + nlen));
     off += 46 + nlen + elen + clen;
     if (name.endsWith('/')) continue;
     const base = name.split('/').pop().normalize('NFC');
@@ -258,6 +260,65 @@ async function fitForUpload(bytes, kind) {
   return { bytes, type: kind, shrunk: false };
 }
 
+
+// ---------- repairing names that were read as CP437 instead of UTF-8 ----------
+// A zip made on another machine sometimes carries UTF-8 bytes that a tool read with the
+// old DOS table, so «الكيمياء» arrives as "╪º┘ä┘â┘è┘à┘è╪º╪í". The table below turns those
+// characters back into the bytes they came from, and the bytes back into UTF-8.
+const CP437 = '\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008\u0009\u000A\u000B\u000C\u000D\u000E\u000F\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001A\u001B\u001C\u001D\u001E\u001F !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u007FÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ';
+const CP437_REV = (() => {
+  const map = Object.create(null);
+  for (let i = 0; i < CP437.length; i++) if (map[CP437[i]] === undefined) map[CP437[i]] = i;
+  // the same bytes sometimes arrive through a Latin-1 / Windows-1252 table instead
+  map['\u00CF'] = 0xD8; map['\u00D8'] = 0xD8; map['\u00D9'] = 0xD9;
+  map['\u00A7'] = 0xA7; map['\u00BA'] = 0xA7; map['\u00A1'] = 0xA1;
+  // the title separator is ours, not something that came out of a zip
+  delete map['\u00B7'];
+  return map;
+})();
+
+function looksMojibake(text) {
+  const value = String(text || '');
+  if (/[\u2500-\u259F]/.test(value)) return true;          // box drawing: never in a real name
+  if (/[\u00CF\u00D8\u00D9]/.test(value) && /[\u0080-\u00BF]/.test(value)) return true;
+  return false;
+}
+
+function demojibake(text) {
+  const value = String(text || '');
+  if (!looksMojibake(value)) return value;
+  // "التصنيف · الاسم": each side is repaired on its own so the separator survives
+  if (value.indexOf(' \u00B7 ') >= 0) return value.split(' \u00B7 ').map(demojibakePart).join(' \u00B7 ');
+  return demojibakePart(value);
+}
+
+function demojibakePart(text) {
+  const value = String(text || '');
+  let out = '';
+  let run = [];
+  const flush = () => {
+    if (!run.length) return;
+    try { out += new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(run)); }
+    catch (e) { out += run.map((b) => CP437[b]).join(''); }
+    run = [];
+  };
+  for (const ch of value) {
+    const byte = CP437_REV[ch];
+    if (byte === undefined) { flush(); out += ch; }
+    else run.push(byte);
+  }
+  flush();
+  return out;
+}
+
+// The name bytes in a zip are meant to be UTF-8; if they are not, the old DOS table is tried.
+function decodeEntryName(bytes) {
+  const utf8 = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  if (utf8.indexOf('\uFFFD') < 0) return demojibake(utf8);
+  const dos = new TextDecoder('cp437', { fatal: false }).decode(bytes);
+  return demojibake(dos.indexOf('\uFFFD') < 0 ? dos : utf8);
+}
+
 function cleanPart(value) {
   return String(value || '').replace(/·/g, '-').replace(/\s+/g, ' ').trim();
 }
@@ -265,7 +326,7 @@ function cleanPart(value) {
 // "أشعة_ضوئية_من_مصدر-light-ray-fan" -> "أشعة ضوئية من مصدر": the English slug after the
 // last Arabic part is the file's latin name, not part of what she should read.
 function niceName(fileName) {
-  let base = String(fileName || '').replace(/\.[^.]+$/, '');
+  let base = demojibake(String(fileName || '')).replace(/\.[^.]+$/, '');
   const latin = base.match(/^(.*?)\s*[-_]\s*([a-z][a-z0-9 _-]*)$/);
   if (latin && /[\u0600-\u06FF]/.test(latin[1])) base = latin[1];
   return base.replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -280,7 +341,7 @@ function categoryFromPath(path, fallback) {
   const parts = String(path || '').split('/').filter(Boolean);
   parts.pop();
   for (const part of parts) {
-    const name = part.trim();
+    const name = demojibake(part.trim());
     if (!name || GENERIC_FOLDER.test(name)) continue;
     return cleanPart(name);
   }
@@ -331,6 +392,56 @@ async function collect(files, fallbackCategory) {
   }
   return { items, skipped };
 }
+
+$('#fix').addEventListener('click', async () => {
+  if (busy) return;
+  busy = true;
+  $('#fix').disabled = true;
+  say('بيقرا العناوين…');
+  try {
+    const rows = await coverMap();
+    let fixed = 0, same = 0, failed = 0;
+    const done = [];
+    for (const row of rows) {
+      const oldTitle = String(row.title || '');
+      const newTitle = demojibake(oldTitle);
+      if (newTitle === oldTitle) { same += 1; continue; }
+      try {
+        const res = await api('/api/admin/covers/' + row.id, {
+          title: newTitle,
+          url: row.url,
+          active: row.active === 0 || row.active === false ? 0 : 1,
+          sort: row.sort || 0,
+        });
+        if (!res || !res.ok) throw new Error((res && res.error) || 'التحديث فشل');
+        fixed += 1;
+        if (done.length < 12) done.push(oldTitle + ' → ' + newTitle);
+      } catch (error) {
+        if (error.message === '401') throw error;
+        failed += 1;
+      }
+    }
+    say('خلص: صلّحت ' + fixed + ' عنوان — ' + same + ' كانوا سليمين' + (failed ? ' — فشل ' + failed : ''), failed ? 'warn' : 'ok');
+    detail(done.length ? done.map((d) => '• ' + d).join('<br>') : 'مفيش عناوين محتاجة تصحيح.');
+    if (fixed) {
+      existing = new Set((await coverMap()).map((c) => String(c.title || '')));
+      $('#who').textContent = 'داخل كأدمن ✓ — في المكتبة دلوقتي ' + existing.size + ' صورة.';
+    }
+  } catch (error) {
+    if (error.message === '401') {
+      say('الجلسة خلصت — ادخلي تاني بالباسورد', 'err');
+      $('#login').hidden = false;
+      $('#run').hidden = true;
+      localStorage.removeItem(TOKEN_KEY);
+      token = '';
+    } else {
+      say('وقفت عند خطأ: ' + (error.message || 'مش معروف'), 'err');
+    }
+  } finally {
+    busy = false;
+    $('#fix').disabled = false;
+  }
+});
 
 $('#go').addEventListener('click', async () => {
   if (busy) return;
