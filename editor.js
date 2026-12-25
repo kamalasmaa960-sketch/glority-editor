@@ -4093,6 +4093,9 @@ function picMeta(cv) {
       name: parts.slice(2).join(PIC_SEP).trim(),
     };
   }
+  if (parts.length === 2 && parts[0].trim() && parts[1].trim()) {
+    return { cat: parts[0].trim(), sub: '', name: parts[1].trim() };
+  }
   return { cat: PIC_OTHER, sub: '', name: title.trim() || ('#' + (cv && cv.id)) };
 }
 
