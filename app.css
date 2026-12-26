@@ -1154,3 +1154,131 @@ button:disabled { opacity: 0.45; cursor: default; }
 .pic-cell-shape .pic-cell-img { aspect-ratio: 4 / 3; }
 .pic-cell-shape .pic-cell-img img { object-fit: contain; }
 .pic-cell.pic-wait { opacity: .5; }
+.pic-more {
+  grid-column: 1 / -1; min-height: 46px; margin-top: 2px;
+  border-radius: 11px; border: 1.5px dashed var(--hairline);
+  background: var(--surface-2); color: var(--ink);
+  font-family: inherit; font-size: 13px; font-weight: 700;
+  cursor: pointer; touch-action: manipulation;
+}
+.pic-more:active { border-color: var(--purple); background: var(--lavender); }
+.pic-retry-bar { gap: 8px; }
+.pic-retry-bar[hidden] { display: none; }
+.pic-retry-note { flex: 1 1 auto; font-size: 12px; font-weight: 700; color: var(--danger); }
+
+/* ---------- compact chrome: foldable top bar, icon-only page bar, resizable picture
+   column (v8) ----------
+   On a laptop held sideways the top bar and the page bar together took the height the
+   picture library needs, and a 280px column showed one picture per row. The top bar now
+   folds to a thin strip, the page bar keeps only icons, and the picture column can be
+   dragged wider. Nothing else about the editor changes. */
+
+.editor-topbar { padding: 4px 8px; min-height: 44px; }
+.editor-topbar .icon-btn { width: 34px; height: 34px; }
+.editor-topbar .icon-btn svg { width: 19px; height: 19px; }
+.editor-topbar .project-title { padding: 4px 8px; font-size: 14px; }
+#btn-topbar-min { flex: none; }
+
+/* folded: one thin line across the top with an arrow in the middle */
+.editor-shell.topbar-min .editor-topbar {
+  padding: 0; min-height: 22px; height: 22px; gap: 0;
+  overflow: hidden; box-shadow: 0 1px 6px rgba(59, 2, 99, 0.22);
+}
+.editor-shell.topbar-min .editor-topbar > *:not(#btn-topbar-min) { display: none; }
+.editor-shell.topbar-min .editor-topbar #btn-topbar-min {
+  width: 100%; height: 22px; border-radius: 0;
+  display: flex; align-items: center; justify-content: center;
+}
+.editor-shell.topbar-min .editor-topbar #btn-topbar-min svg { width: 16px; height: 16px; }
+.editor-shell.topbar-min .editor-topbar #btn-topbar-min:hover { background: rgba(255, 255, 255, 0.18); }
+
+/* the page bar: small icons, no words */
+.editor-pages { padding: 3px 8px; gap: 6px; }
+.editor-pages .add-page-btn {
+  width: 34px; min-width: 34px; height: 34px; aspect-ratio: auto;
+  font-size: 19px; border-radius: 9px;
+}
+.editor-pages .add-page-btn svg { width: 19px; height: 19px; }
+.editor-pages .page-thumb { width: 40px; min-width: 40px; border-radius: 6px; }
+.editor-pages .page-thumb .page-num { font-size: 9px; padding: 0 3px; bottom: 1px; inset-inline-start: 2px; }
+.editor-pages .page-thumb .page-menu-btn { width: 18px; height: 18px; font-size: 11px; top: 1px; inset-inline-end: 1px; }
+.editor-pages #page-nav { margin-inline-start: 4px !important; gap: 4px !important; }
+.editor-pages #page-nav .add-page-btn { width: 30px; min-width: 30px; height: 30px; font-size: 16px; }
+.editor-pages #page-jump { width: 46px !important; height: 28px !important; font-size: 12px !important; }
+.editor-pages #page-total { font-size: 11px !important; }
+
+/* the picture column: wider by default, and it can be dragged from its inner edge */
+.pic-dock { position: relative; width: var(--pic-w, 340px); flex: 0 0 var(--pic-w, 340px); }
+.pic-dock-resize {
+  position: absolute; top: 0; bottom: 0; inset-inline-end: -7px; width: 14px;
+  display: flex; align-items: center; justify-content: center;
+  cursor: col-resize; touch-action: none; z-index: 26;
+}
+.pic-dock-resize::before {
+  content: ''; width: 5px; height: 64px; border-radius: 3px;
+  background: var(--purple-soft);
+  box-shadow: 0 0 0 1.5px rgba(124, 92, 191, 0.22);
+}
+.pic-dock-resize:hover::before, .pic-dock-resize.on::before { background: var(--purple); }
+.pic-dock-head { padding: 3px 8px; }
+.pic-dock-title { font-size: 13px; }
+.pic-dock-close { width: 30px; height: 30px; font-size: 17px; border-radius: 8px; }
+.pic-dock-bar { padding: 4px 8px; }
+.pic-fill { min-height: 32px; font-size: 12px; }
+.pic-fill input[type="checkbox"] { width: 19px; height: 19px; }
+.pic-refresh { min-height: 30px; font-size: 12px; }
+.pic-grid { padding: 8px; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); }
+.pic-cell { padding: 4px; gap: 3px; border-radius: 9px; }
+.pic-cell-name { font-size: 10px; }
+.pic-msg { padding: 10px 8px; font-size: 12px; }
+
+@media (max-width: 860px) {
+  /* on a phone the library stays a drawer over the page: a column beside the page would
+     leave the page itself too narrow to work on. It keeps the full height, and it can
+     still be dragged wider. */
+  .pic-dock {
+    position: absolute; top: 0; bottom: 0; inset-inline-start: 50px;
+    width: min(var(--pic-w, 320px), calc(100vw - 58px));
+    flex: none;
+  }
+  .pic-dock-resize { inset-inline-end: -9px; width: 16px; }
+
+  /* The page bar has to stay whole on a phone. The subscription pill, the messages
+     button and the contact bar come from gate.js and sat on top of it, hiding the
+     pictures button and the add-page button. The bar now sits above them, and they move
+     up out of its way; while the picture drawer is open they step aside entirely. */
+  .editor-pages { z-index: 100001; }
+  #es-pill, #es-bell { bottom: 72px !important; }
+  #contact-box.es-cbar { bottom: 64px !important; }
+  body.pic-open #es-pill,
+  body.pic-open #es-bell,
+  body.pic-open #contact-box { display: none !important; }
+}
+
+/* ---------- background removal dialog ---------- */
+.bg-dialog { max-width: 470px; }
+.bg-preview {
+  position: relative; margin: 10px 0 4px; padding: 10px;
+  min-height: 210px; border-radius: 12px; border: 1px solid var(--hairline);
+  display: flex; align-items: center; justify-content: center;
+  /* a light checkerboard, so a cleared background reads as cleared */
+  background-color: #fbf9fe;
+  background-image:
+    linear-gradient(45deg, #e9e2f4 25%, transparent 25%, transparent 75%, #e9e2f4 75%),
+    linear-gradient(45deg, #e9e2f4 25%, transparent 25%, transparent 75%, #e9e2f4 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 8px 8px;
+}
+.bg-preview canvas { max-width: 100%; max-height: 240px; display: block; }
+.bg-prev-note {
+  position: absolute; bottom: 6px; inset-inline-start: 10px;
+  font-size: 11.5px; font-weight: 700; color: var(--ink-2);
+  background: rgba(255, 255, 255, 0.9); border-radius: 8px; padding: 2px 8px;
+}
+.bg-tol {
+  display: flex; align-items: center; gap: 10px;
+  font-size: 13px; font-weight: 700; color: var(--ink);
+  padding: 6px 2px 2px;
+}
+.bg-tol input[type="range"] { flex: 1 1 auto; accent-color: var(--purple); }
+.bg-tol b { min-width: 30px; text-align: center; font-variant-numeric: tabular-nums; }
