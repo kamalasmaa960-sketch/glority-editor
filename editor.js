@@ -2060,6 +2060,16 @@ function imagePropsPanel(panel, obj) {
     return wrap;
   })()));
 
+  panel.appendChild(propRow(L('الخلفية', 'Background'), (() => {
+    const wrap = document.createElement('div');
+    wrap.className = 'prop-btns';
+    wrap.appendChild(miniBtn(L('إزالة الخلفية', 'Remove background'), () => bgDialog(obj), false,
+      L('بتمسح الخلفية السادة من الحواف — بيضا أو لون واحد', 'Clears a plain background from the edges — white or one colour')));
+    wrap.appendChild(miniBtn(L('إزالة بالذكاء الاصطناعي', 'Remove with AI'), () => bgAiDialog(obj), false,
+      L('لأي صورة — بيتحمّل الموديل أول مرة بس', 'For any picture — the model downloads the first time only')));
+    return wrap;
+  })()));
+
   panel.appendChild(propRow(t('imageTools'), (() => {
     const wrap = document.createElement('div');
     wrap.className = 'prop-btns';
@@ -2198,7 +2208,7 @@ function syncPageNav() {
   if (!input || !total) return;
   input.value = pageIndexNow();
   input.max = pages.length || 1;
-  total.textContent = 'من ' + (pages.length || 1);
+  total.textContent = '/' + (pages.length || 1);
   const prev = $('#page-prev');
   const next = $('#page-next');
   if (prev) prev.disabled = pageIndexNow() <= 1;
@@ -3108,6 +3118,7 @@ function syncProps() {
       syncProps();
     }, Boolean(obj.stroke && obj.strokeWidth), L('حدود حوالين الحروف', 'Outline around the letters')));
     panel.appendChild(propRow(L('شكل النص', 'Text look'), look));
+    panel.appendChild(propRow(L('إمالة النص', 'Skew the text'), skewRow(obj)));
     if (obj.stroke && obj.strokeWidth) {
       const edge = document.createElement('div');
       edge.className = 'prop-btns';
@@ -3132,6 +3143,7 @@ function syncProps() {
     fillPanel(panel, t('fill'), obj);
     panel.appendChild(propRow(t('stroke'), colorInput(obj.stroke || '#7c5cbf', (v) => setProp({ stroke: v, strokeWidth: obj.strokeWidth || 2 }, false) + pushHistory())));
     panel.appendChild(propRow(t('strokeWidth'), numInput(obj.strokeWidth || 0, (v) => setProp({ strokeWidth: Math.max(0, v) }), 0, 40)));
+    panel.appendChild(propRow(L('إمالة', 'Skew'), skewRow(obj)));
     if (obj.type === 'rect') {
       panel.appendChild(propRow('↔', numInput(obj.rx || 0, (v) => setProp({ rx: Math.max(0, v), ry: Math.max(0, v) }), 0, 200)));
     }
@@ -3970,6 +3982,553 @@ window.addEventListener('beforeunload', () => {
 
 // ---------- init ----------
 
+// ---------- background removal: a plain background, cleared from the edges ----------
+// A picture drawn or photographed on a plain background (white paper, one colour) is
+// cleared by a flood fill that starts at the four edges and spreads through every pixel
+// close to the colour it started on. The slider decides how close counts as the same
+// colour. It all runs on a canvas in this browser: no upload, no service, no library.
+// A photo with a busy background is what the AI button next to it is for.
+
+const BG_MAX_PX = 2000;
+const BG_TOLERANCE_DEFAULT = 22;
+
+function bgDistance(r, g, b, ref) {
+  const dr = r - (ref >> 16);
+  const dg = g - ((ref >> 8) & 255);
+  const db = b - (ref & 255);
+  return Math.sqrt(dr * dr + dg * dg + db * db);
+}
+
+// Every edge pixel is a seed. Each seed carries its own colour, so a picture with two
+// background colours (a white top, a grey bottom) is cleared as two regions and neither
+// one spreads into the other.
+function bgClearEdges(imageData, width, height, tolerance) {
+  const data = imageData.data;
+  const total = width * height;
+  const threshold = Math.max(1, Math.round(Number(tolerance) * 1.6));
+  const seen = new Uint8Array(total);
+  const stackAt = new Int32Array(total);
+  const stackRef = new Int32Array(total);
+  let top = 0;
+  const push = (index, ref) => {
+    if (seen[index]) return;
+    seen[index] = 1;
+    stackAt[top] = index;
+    stackRef[top] = ref;
+    top += 1;
+  };
+  const refOf = (index) => {
+    const p = index * 4;
+    return (data[p] << 16) | (data[p + 1] << 8) | data[p + 2];
+  };
+  for (let x = 0; x < width; x += 1) {
+    push(x, refOf(x));
+    push((height - 1) * width + x, refOf((height - 1) * width + x));
+  }
+  for (let y = 0; y < height; y += 1) {
+    push(y * width, refOf(y * width));
+    push(y * width + width - 1, refOf(y * width + width - 1));
+  }
+  let cleared = 0;
+  while (top > 0) {
+    top -= 1;
+    const index = stackAt[top];
+    const ref = stackRef[top];
+    const p = index * 4;
+    if (data[p + 3] !== 0) {
+      if (bgDistance(data[p], data[p + 1], data[p + 2], ref) > threshold) continue;
+      data[p + 3] = 0;
+      cleared += 1;
+    }
+    const x = index % width;
+    const y = (index - x) / width;
+    if (x > 0) push(index - 1, ref);
+    if (x < width - 1) push(index + 1, ref);
+    if (y > 0) push(index - width, ref);
+    if (y < height - 1) push(index + width, ref);
+  }
+  return cleared;
+}
+
+// The pixels on screen, at a size a browser can chew through without a wait.
+function bgSourceCanvas(obj) {
+  const element = obj._element || (obj.getElement && obj.getElement());
+  if (!element) return null;
+  const w = element.naturalWidth || element.width;
+  const h = element.naturalHeight || element.height;
+  if (!w || !h) return null;
+  const scale = Math.min(1, BG_MAX_PX / Math.max(w, h));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(w * scale));
+  canvas.height = Math.max(1, Math.round(h * scale));
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(element, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+function bgClearCanvas(source, tolerance) {
+  const canvas = document.createElement('canvas');
+  canvas.width = source.width;
+  canvas.height = source.height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(source, 0, 0);
+  let image;
+  try {
+    image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  } catch (error) {
+    return { canvas: null, cleared: 0, tainted: true };
+  }
+  const cleared = bgClearEdges(image, canvas.width, canvas.height, tolerance);
+  ctx.putImageData(image, 0, 0);
+  return { canvas, cleared, tainted: false };
+}
+
+function bgDialog(obj) {
+  const source = bgSourceCanvas(obj);
+  if (!source) { toast(L('مقدرتش أقرا الصورة', 'Could not read that picture'), true); return; }
+  const back = document.createElement('div');
+  back.className = 'dialog-backdrop';
+  back.innerHTML = '<div class="dialog bg-dialog">'
+    + '<h2>' + L('إزالة الخلفية', 'Remove the background') + '</h2>'
+    + '<p class="dialog-sub">' + L('بتشتغل على صورة خلفيتها لون واحد — بيضا مثلًا. حرّكي الشريط لحد ما الخلفية تختفي والعنصر يفضل زي ما هو.',
+      'Works on a picture with one background colour, white for example. Move the slider until the background goes and the figure stays.') + '</p>'
+    + '<div class="bg-preview"><canvas id="bg-prev"></canvas><span class="bg-prev-note" id="bg-note"></span></div>'
+    + '<label class="bg-tol"><span>' + L('التسامح', 'Tolerance') + '</span>'
+    + '<input type="range" id="bg-range" min="0" max="100" step="1" value="' + BG_TOLERANCE_DEFAULT + '">'
+    + '<b id="bg-val">' + BG_TOLERANCE_DEFAULT + '</b></label>'
+    + '<div class="dialog-actions">'
+    + '<button class="btn btn-ghost" id="bg-cancel">' + L('إلغاء', 'Cancel') + '</button>'
+    + '<button class="btn btn-primary" id="bg-go">' + L('إزالة الخلفية', 'Remove') + '</button>'
+    + '</div></div>';
+  document.body.appendChild(back);
+
+  const prev = back.querySelector('#bg-prev');
+  const range = back.querySelector('#bg-range');
+  const val = back.querySelector('#bg-val');
+  const note = back.querySelector('#bg-note');
+  const pctx = prev.getContext('2d');
+  // A small copy for the preview: the slider has to answer at once, even on a tablet.
+  const small = document.createElement('canvas');
+  const shrink = Math.min(1, 320 / Math.max(source.width, source.height));
+  small.width = Math.max(1, Math.round(source.width * shrink));
+  small.height = Math.max(1, Math.round(source.height * shrink));
+  small.getContext('2d', { willReadFrequently: true }).drawImage(source, 0, 0, small.width, small.height);
+
+  let preview = null;
+  let timer = 0;
+  const draw = () => {
+    const tolerance = Number(range.value);
+    val.textContent = tolerance;
+    const result = bgClearCanvas(small, tolerance);
+    preview = result.canvas;
+    prev.width = small.width;
+    prev.height = small.height;
+    pctx.clearRect(0, 0, prev.width, prev.height);
+    if (preview) pctx.drawImage(preview, 0, 0);
+    const share = result.cleared / (small.width * small.height);
+    if (result.tainted) note.textContent = L('الصورة من رابط خارجي ومش مسموح نقرا بكسلاتها', 'This picture comes from a web link, so its pixels cannot be read');
+    else if (share < 0.002) note.textContent = L('مفيش حاجة اتشالت — زوّدي التسامح', 'Nothing was cleared — raise the tolerance');
+    else note.textContent = L('اتشال ' + Math.round(share * 100) + '٪ من الصورة', Math.round(share * 100) + '% cleared');
+  };
+  range.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(draw, 90);
+  });
+  draw();
+
+  const close = () => back.remove();
+  back.querySelector('#bg-cancel').addEventListener('click', close);
+  back.addEventListener('click', (event) => { if (event.target === back) close(); });
+  back.querySelector('#bg-go').addEventListener('click', () => {
+    const result = bgClearCanvas(source, Number(range.value));
+    if (!result.canvas) { toast(L('مقدرتش أعدّل الصورة دي', 'Could not edit that picture'), true); return; }
+    const dataUrl = result.canvas.toDataURL('image/png');
+    const boxW = obj.width * obj.scaleX;
+    const boxH = obj.height * obj.scaleY;
+    const img = new Image();
+    img.onload = () => {
+      replaceImagePixels(obj, img, dataUrl);
+      obj.set({ scaleX: boxW / obj.width, scaleY: boxH / obj.height });
+      obj.setCoords();
+      canvas.requestRenderAll();
+      pushHistory();
+      scheduleSave();
+      syncProps();
+      close();
+      toast(L('الخلفية اتشالت', 'Background removed'));
+    };
+    img.onerror = () => toast(L('الصورة الجديدة مش راضية تتحمّل', 'The new picture would not load'), true);
+    img.src = dataUrl;
+  });
+}
+
+
+// ---------- background removal: the AI pass ----------
+// The plain fill above handles a one-colour background. A photograph (a person, a real
+// object, a busy background) needs a model, so this button loads one the first time it is
+// pressed and never before: the editor file stays as light as it is today for anyone who
+// does not use it.
+//
+// @imgly/background-removal is AGPL-3.0. It is loaded from a CDN at click time, not
+// bundled into this file, and it is only acceptable here because the editor is not sold:
+// Asmaa confirmed that. If the editor is ever sold or its code handed over as a product,
+// this call has to go (or the licence has to be bought) before that happens.
+
+const AI_BG_CDN = 'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm';
+let aiBgLoading = null;
+
+function aiBgModule() {
+  if (!aiBgLoading) {
+    aiBgLoading = import(/* webpackIgnore: true */ /* @vite-ignore */ AI_BG_CDN).catch((error) => {
+      aiBgLoading = null;
+      throw error;
+    });
+  }
+  return aiBgLoading;
+}
+
+function bgAiDialog(obj) {
+  const source = bgSourceCanvas(obj);
+  if (!source) { toast(L('مقدرتش أقرا الصورة', 'Could not read that picture'), true); return; }
+  const back = document.createElement('div');
+  back.className = 'dialog-backdrop';
+  back.innerHTML = '<div class="dialog bg-dialog">'
+    + '<h2>' + L('إزالة الخلفية بالذكاء الاصطناعي', 'Remove the background with AI') + '</h2>'
+    + '<p class="dialog-sub">' + L('بتشتغل على أي صورة — أشخاص وأشياء وخلفيات مش سادة. أول مرة بتاخد وقت أطول لأن الموديل بيتحمّل، وبعدها بيتحفظ في المتصفح.',
+      'Works on any picture — people, objects, busy backgrounds. The first time takes longer because the model downloads; after that it is kept in the browser.') + '</p>'
+    + '<div class="bg-preview"><canvas id="ai-prev"></canvas><span class="bg-prev-note" id="ai-note">' + L('جاهزة', 'Ready') + '</span></div>'
+    + '<div class="dialog-actions">'
+    + '<button class="btn btn-ghost" id="ai-cancel">' + L('إلغاء', 'Cancel') + '</button>'
+    + '<button class="btn btn-primary" id="ai-go">' + L('ابدأي', 'Start') + '</button>'
+    + '</div></div>';
+  document.body.appendChild(back);
+  const prev = back.querySelector('#ai-prev');
+  const note = back.querySelector('#ai-note');
+  const go = back.querySelector('#ai-go');
+  const pctx = prev.getContext('2d');
+  const small = document.createElement('canvas');
+  const shrink = Math.min(1, 320 / Math.max(source.width, source.height));
+  small.width = Math.max(1, Math.round(source.width * shrink));
+  small.height = Math.max(1, Math.round(source.height * shrink));
+  small.getContext('2d').drawImage(source, 0, 0, small.width, small.height);
+  prev.width = small.width;
+  prev.height = small.height;
+  pctx.drawImage(small, 0, 0);
+
+  let closed = false;
+  const close = () => { closed = true; back.remove(); };
+  back.querySelector('#ai-cancel').addEventListener('click', close);
+  back.addEventListener('click', (event) => { if (event.target === back) close(); });
+
+  go.addEventListener('click', async () => {
+    go.disabled = true;
+    note.textContent = L('بتحمّل الموديل… أول مرة بس', 'Loading the model… first time only');
+    try {
+      const mod = await aiBgModule();
+      const removeBackground = mod.removeBackground || (mod.default && mod.default.removeBackground);
+      if (typeof removeBackground !== 'function') throw new Error('الموديل مش راضي يتحمّل');
+      const blob = await new Promise((resolve) => source.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error('مقدرتش أجهّز الصورة');
+      const out = await removeBackground(blob, {
+        progress: (key, current, total) => {
+          if (closed || !total) return;
+          const share = Math.round((current / total) * 100);
+          if (share >= 0 && share <= 100) note.textContent = L('شغالة… ' + share + '٪', 'Working… ' + share + '%');
+        },
+      });
+      if (closed) return;
+      const dataUrl = await blobDataUrl(out);
+      const boxW = obj.width * obj.scaleX;
+      const boxH = obj.height * obj.scaleY;
+      const img = new Image();
+      img.onload = () => {
+        replaceImagePixels(obj, img, dataUrl);
+        obj.set({ scaleX: boxW / obj.width, scaleY: boxH / obj.height });
+        obj.setCoords();
+        canvas.requestRenderAll();
+        pushHistory();
+        scheduleSave();
+        syncProps();
+        close();
+        toast(L('الخلفية اتشالت بالذكاء الاصطناعي', 'Background removed with AI'));
+      };
+      img.onerror = () => { note.textContent = L('الصورة الناتجة مش راضية تتحمّل', 'The result would not load'); go.disabled = false; };
+      img.src = dataUrl;
+    } catch (error) {
+      if (closed) return;
+      note.textContent = L('مش راضي يشتغل — اتأكدي من النت وحاولي تاني', 'It did not run — check the connection and try again');
+      go.disabled = false;
+    }
+  });
+}
+
+
+// ---------- the Arabic font library (lazy, never on page load) ----------
+// fonts-bundle.js is 8.6 MB: it must never load with the editor. The script is injected
+// the first time the «الخطوط» button is pressed, and the library then opens over the
+// page. The library asks the editor how to apply a font through GloraFonts.onApply, so a
+// chosen font lands on the text that is selected on the page — as a real text property,
+// which is saved with the page and comes out in the export.
+
+const FONTS_BUNDLE_SRC = 'fonts-bundle.js';
+let fontsBundleLoading = null;
+
+function loadFontsBundle() {
+  if (window.GloraFonts) return Promise.resolve(window.GloraFonts);
+  if (fontsBundleLoading) return fontsBundleLoading;
+  fontsBundleLoading = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = FONTS_BUNDLE_SRC;
+    script.async = true;
+    script.onload = () => resolve(window.GloraFonts || null);
+    script.onerror = () => reject(new Error('fonts bundle failed'));
+    document.head.appendChild(script);
+  }).catch((error) => {
+    fontsBundleLoading = null;
+    throw error;
+  });
+  return fontsBundleLoading;
+}
+
+function textObjectsSelected() {
+  const list = canvas.getActiveObjects ? canvas.getActiveObjects() : [];
+  return list.filter((o) => o && (o.type === 'i-text' || o.type === 'textbox' || o.type === 'text'));
+}
+
+function applyFontToSelection(stack) {
+  const targets = textObjectsSelected();
+  if (!targets.length) {
+    toast(L('اختاري نص في الصفحة الأول، وبعدين اضغطي على الخط', 'Select the text on the page first, then pick the font'), true);
+    return;
+  }
+  targets.forEach((o) => {
+    o.set('fontFamily', stack);
+    o.dirty = true;
+  });
+  canvas.requestRenderAll();
+  pushHistory();
+  scheduleSave();
+  syncProps();
+  toast(L('الخط اتطبق على النص', 'Font applied to the text'));
+}
+
+function fontsSetup() {
+  const topbar = document.querySelector('.editor-topbar');
+  if (!topbar || document.getElementById('btn-fonts')) return;
+  const btn = document.createElement('button');
+  btn.className = 'icon-btn';
+  btn.id = 'btn-fonts';
+  btn.type = 'button';
+  btn.title = 'مكتبة الخطوط العربية';
+  btn.textContent = 'Aa';
+  btn.addEventListener('click', async () => {
+    if (btn.dataset.loading === '1') return;
+    btn.dataset.loading = '1';
+    btn.classList.add('active');
+    try {
+      const api = await loadFontsBundle();
+      if (!api) throw new Error('no api');
+      api.onApply = (family, stack) => applyFontToSelection(stack || family);
+      api.getTargets = null;
+      api.open();
+    } catch (error) {
+      toast(L('مكتبة الخطوط مش راضية تتحمّل — اتأكدي من النت وحاولي تاني', 'The font library would not load — check the connection and try again'), true);
+    } finally {
+      btn.dataset.loading = '0';
+      btn.classList.remove('active');
+    }
+  });
+  const panelBtn = document.getElementById('btn-panel');
+  topbar.insertBefore(btn, panelBtn || null);
+}
+
+// ---------- skew ----------
+// A slant on the selected text or shape, -30 to +30 degrees. It is a normal fabric
+// property, so it is saved with the page and printed in the export like everything else.
+
+function skewRow(obj) {
+  const wrap = document.createElement('div');
+  wrap.className = 'adj-sliders';
+  const row = document.createElement('label');
+  row.className = 'adj-row';
+  const name = document.createElement('span');
+  name.textContent = L('إمالة', 'Skew');
+  const input = document.createElement('input');
+  input.type = 'range';
+  input.min = -30;
+  input.max = 30;
+  input.step = 1;
+  input.value = Math.round(obj.skewX || 0);
+  const value = document.createElement('b');
+  value.className = 'adj-val';
+  value.textContent = input.value;
+  input.addEventListener('input', () => {
+    value.textContent = input.value;
+    obj.set('skewX', Number(input.value));
+    obj.setCoords();
+    canvas.requestRenderAll();
+  });
+  input.addEventListener('change', () => {
+    pushHistory();
+    scheduleSave();
+  });
+  row.append(name, input, value);
+  wrap.appendChild(row);
+  return wrap;
+}
+
+// ---------- compact chrome: a foldable top bar, an icon-only page bar and a picture
+// column you can drag wider (v8) ----------
+// She works on a laptop held sideways. The top bar (subject name and page count) and the
+// page bar (books / pictures / pages / add page) together left the picture library too
+// little height, and a fixed 280px column showed one picture per row. The top bar folds
+// to a thin strip with an arrow, the page bar keeps only icons, and the library column is
+// a real side column that can be dragged. Her choices stay on the device.
+
+const TOPBAR_MIN_KEY = 'es_topbar_min';
+const PIC_W_KEY = 'es_pic_w';
+const CHEVRON_UP = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg>';
+const CHEVRON_DOWN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+const PAGE_ICONS = {
+  'btn-import-pdf-pages': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 11v6M9 14h6"/></svg>',
+  'btn-covers': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M4 18l5-5 4 4 3-3 4 4"/></svg>',
+  'btn-add-page': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+};
+
+let topbarRestore = false;
+
+function topbarFolded() {
+  const shell = document.querySelector('.editor-shell');
+  return Boolean(shell && shell.classList.contains('topbar-min'));
+}
+
+function picDockOpen() {
+  const dock = document.getElementById('pic-dock');
+  return Boolean(dock && !dock.hidden);
+}
+
+function applyTopbarFold(fold) {
+  const shell = document.querySelector('.editor-shell');
+  if (!shell) return;
+  shell.classList.toggle('topbar-min', Boolean(fold));
+  const btn = document.getElementById('btn-topbar-min');
+  if (!btn) return;
+  btn.innerHTML = fold ? CHEVRON_DOWN : CHEVRON_UP;
+  btn.title = fold ? 'افتحي الشريط العلوي' : 'اطوي الشريط العلوي';
+  btn.setAttribute('aria-expanded', fold ? 'false' : 'true');
+}
+
+function setTopbarFold(fold, remember) {
+  const was = topbarFolded();
+  applyTopbarFold(fold);
+  if (remember !== false) {
+    try { localStorage.setItem(TOPBAR_MIN_KEY, fold ? '1' : '0'); } catch (error) { /* private mode */ }
+  }
+  // The page is fitted to the space left, so folding gives it back.
+  if (was !== Boolean(fold)) setTimeout(() => { try { fitZoom(); } catch (error) { /* ignore */ } }, 60);
+}
+
+function setupTopbarFold() {
+  const topbar = document.querySelector('.editor-topbar');
+  if (!topbar) return;
+  if (!document.getElementById('btn-topbar-min')) {
+    const btn = document.createElement('button');
+    btn.className = 'icon-btn';
+    btn.id = 'btn-topbar-min';
+    btn.type = 'button';
+    btn.addEventListener('click', () => {
+      const fold = !topbarFolded();
+      setTopbarFold(fold);
+      // With the library open, her choice is what closing the library goes back to.
+      if (picDockOpen()) topbarRestore = fold;
+    });
+    topbar.insertBefore(btn, topbar.firstChild);
+  }
+  let saved = '0';
+  try { saved = localStorage.getItem(TOPBAR_MIN_KEY) || '0'; } catch (error) { /* private mode */ }
+  applyTopbarFold(saved === '1');
+}
+
+// The page bar carried the words "PDF+" and "صور"; the same meaning fits in an icon a
+// third of the height. The tooltips stay, so nothing is hidden from her.
+function setupPageBarIcons() {
+  Object.keys(PAGE_ICONS).forEach((id) => {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.innerHTML = PAGE_ICONS[id];
+    if (btn.title) btn.setAttribute('aria-label', btn.title);
+  });
+  const covers = document.getElementById('btn-covers');
+  if (covers) { covers.title = 'مكتبة الصور'; covers.setAttribute('aria-label', 'مكتبة الصور'); }
+  const add = document.getElementById('btn-add-page');
+  if (add) { add.title = 'إضافة صفحة'; add.setAttribute('aria-label', 'إضافة صفحة'); }
+}
+
+// ---------- dragging the picture column wider ----------
+
+function picWidthLimits() {
+  return { min: 200, max: Math.max(240, Math.min(620, Math.round(window.innerWidth * 0.62))) };
+}
+
+function applyPicWidth(width, live) {
+  const dock = document.getElementById('pic-dock');
+  if (!dock) return 0;
+  const { min, max } = picWidthLimits();
+  const value = Math.round(Math.min(max, Math.max(min, width)));
+  dock.style.setProperty('--pic-w', value + 'px');
+  if (live) dock.dataset.picW = String(value);
+  return value;
+}
+
+function setupPicDockResize() {
+  const dock = document.getElementById('pic-dock');
+  if (!dock || dock.querySelector('.pic-dock-resize')) return;
+  let saved = 0;
+  try { saved = Number(localStorage.getItem(PIC_W_KEY)) || 0; } catch (error) { /* private mode */ }
+  if (saved) applyPicWidth(saved, false);
+  const grip = document.createElement('div');
+  grip.className = 'pic-dock-resize';
+  grip.title = 'اسحبي لتوسيع لوحة الصور';
+  dock.insertBefore(grip, dock.firstChild);
+  let dragging = false;
+  let startX = 0;
+  let startWidth = 0;
+  let refit = 0;
+  const finish = () => {
+    if (!dragging) return;
+    dragging = false;
+    grip.classList.remove('on');
+    try { localStorage.setItem(PIC_W_KEY, String(Math.round(dock.getBoundingClientRect().width))); } catch (error) { /* private mode */ }
+    try { fitZoom(); } catch (error) { /* ignore */ }
+  };
+  grip.addEventListener('pointerdown', (event) => {
+    dragging = true;
+    grip.classList.add('on');
+    startX = event.clientX;
+    startWidth = dock.getBoundingClientRect().width;
+    try { grip.setPointerCapture(event.pointerId); } catch (error) { /* ignore */ }
+    event.preventDefault();
+  });
+  grip.addEventListener('pointermove', (event) => {
+    if (!dragging) return;
+    // The column sits on the inline-end edge, so dragging towards the page widens it.
+    applyPicWidth(startWidth + (startX - event.clientX), true);
+    clearTimeout(refit);
+    refit = setTimeout(() => { try { fitZoom(); } catch (error) { /* ignore */ } }, 140);
+  });
+  grip.addEventListener('pointerup', finish);
+  grip.addEventListener('pointercancel', finish);
+  window.addEventListener('resize', () => {
+    const limit = picWidthLimits().max;
+    if (dock.getBoundingClientRect().width > limit) applyPicWidth(limit, false);
+  });
+}
+
+function chromeSetup() {
+  setupTopbarFold();
+  setupPageBarIcons();
+}
+
 async function init() {
   if (!projectId) { location.href = './'; return; }
   project = await getProject(projectId);
@@ -4020,6 +4579,8 @@ async function init() {
   chemSetup();
   chemPlaceholderSelect();
   pdfTextImportSetup();
+  chromeSetup();
+  fontsSetup();
   window.addEventListener('resize', () => { /* keep current zoom on rotate */ });
 }
 
@@ -4053,7 +4614,78 @@ const PIC_CAT_ORDER = ['الفيزياء', 'الكيمياء', 'الأحياء',
 const picLib = {
   covers: null, loading: false, blobs: new Map(), broken: new Set(), fill: false,
   cat: PIC_ALL, sub: PIC_ALL, q: '', view: [], observer: null, searchTimer: 0,
+  limit: 60, fromCache: false,
 };
+// 867 pictures at one request each is what burned the daily quota: the list is read
+// once, only the cells on screen ask for bytes, and every picture that arrives is kept
+// in IndexedDB so the next open asks the network for nothing.
+const PIC_PAGE = 60;
+const PIC_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const PIC_LIST_KEY = 'gl_pic_covers';
+const PIC_LIST_TTL = 12 * 60 * 60 * 1000;
+const PIC_DB_NAME = 'glority-pics';
+const PIC_DB_STORE = 'blobs';
+let picDbPromise = null;
+
+function picDb() {
+  if (!('indexedDB' in window)) return Promise.resolve(null);
+  if (picDbPromise) return picDbPromise;
+  picDbPromise = new Promise((resolve) => {
+    let req;
+    try { req = indexedDB.open(PIC_DB_NAME, 1); } catch (e) { resolve(null); return; }
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(PIC_DB_STORE)) db.createObjectStore(PIC_DB_STORE, { keyPath: 'id' });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => resolve(null);
+    req.onblocked = () => resolve(null);
+  });
+  return picDbPromise;
+}
+
+function picCacheGet(id) {
+  return picDb().then((db) => new Promise((resolve) => {
+    if (!db) { resolve(null); return; }
+    let tx;
+    try { tx = db.transaction(PIC_DB_STORE, 'readonly'); } catch (e) { resolve(null); return; }
+    const req = tx.objectStore(PIC_DB_STORE).get(String(id));
+    req.onsuccess = () => {
+      const row = req.result;
+      if (!row || !row.blob || !row.at || (Date.now() - row.at) > PIC_TTL_MS) { resolve(null); return; }
+      resolve(row);
+    };
+    req.onerror = () => resolve(null);
+  })).catch(() => null);
+}
+
+function picCachePut(id, blob, type, w, h) {
+  return picDb().then((db) => new Promise((resolve) => {
+    if (!db) { resolve(false); return; }
+    let tx;
+    try { tx = db.transaction(PIC_DB_STORE, 'readwrite'); } catch (e) { resolve(false); return; }
+    try {
+      tx.objectStore(PIC_DB_STORE).put({ id: String(id), blob, type: type || blob.type || '', w: w || 0, h: h || 0, at: Date.now() });
+    } catch (e) { resolve(false); return; }
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => resolve(false);
+    tx.onabort = () => resolve(false);
+  })).catch(() => false);
+}
+
+function picListSaved() {
+  try {
+    const raw = localStorage.getItem(PIC_LIST_KEY);
+    if (!raw) return null;
+    const row = JSON.parse(raw);
+    if (!row || !Array.isArray(row.covers) || !row.at) return null;
+    return { covers: row.covers, at: row.at, fresh: (Date.now() - row.at) < PIC_LIST_TTL };
+  } catch (e) { return null; }
+}
+
+function picListSave(covers) {
+  try { localStorage.setItem(PIC_LIST_KEY, JSON.stringify({ covers, at: Date.now() })); } catch (e) { /* full or private */ }
+}
 const picLibEls = {};
 const picGate = { active: 0, queue: [] };
 
@@ -4092,9 +4724,6 @@ function picMeta(cv) {
       sub: parts[1].trim(),
       name: parts.slice(2).join(PIC_SEP).trim(),
     };
-  }
-  if (parts.length === 2 && parts[0].trim() && parts[1].trim()) {
-    return { cat: parts[0].trim(), sub: '', name: parts[1].trim() };
   }
   return { cat: PIC_OTHER, sub: '', name: title.trim() || ('#' + (cv && cv.id)) };
 }
@@ -4153,6 +4782,10 @@ function buildPicDock() {
     + '<label class="pic-fill"><input type="checkbox" id="pic-fill"> املأ الصفحة</label>'
     + '<button type="button" class="pic-refresh" id="pic-refresh">تحديث</button>'
     + '</div>'
+    + '<div class="pic-dock-bar pic-retry-bar" id="pic-retry-bar" hidden>'
+    + '<span class="pic-retry-note" id="pic-retry-note">فيه صور مش راجعة</span>'
+    + '<button type="button" class="pic-refresh" id="pic-retry">إعادة المحاولة</button>'
+    + '</div>'
     + '<div class="pic-tabs" id="pic-tabs" hidden></div>'
     + '<div class="pic-msg" id="pic-msg">جاري تحميل الصور...</div>'
     + '<div class="pic-grid" id="pic-grid"></div>';
@@ -4166,6 +4799,15 @@ function buildPicDock() {
   picLibEls.fill = dock.querySelector('#pic-fill');
   picLibEls.tabs = dock.querySelector('#pic-tabs');
   picLibEls.search = dock.querySelector('#pic-search');
+  picLibEls.retryBar = dock.querySelector('#pic-retry-bar');
+  picLibEls.retryNote = dock.querySelector('#pic-retry-note');
+  dock.querySelector('#pic-retry').addEventListener('click', () => {
+    // manual only: a picture that failed stays empty until this button is pressed
+    picLib.broken.clear();
+    picLib.blobs.forEach((row) => { try { URL.revokeObjectURL(row.url); } catch (e) { /* ignore */ } });
+    picLib.blobs.clear();
+    renderPicGrid();
+  });
   dock.querySelector('#pic-close').addEventListener('click', () => openPicDock(false));
   dock.querySelector('#pic-refresh').addEventListener('click', () => loadPicList(true));
   picLibEls.fill.addEventListener('change', () => { picLib.fill = picLibEls.fill.checked; });
@@ -4174,6 +4816,7 @@ function buildPicDock() {
     clearTimeout(picLib.searchTimer);
     picLib.searchTimer = setTimeout(() => {
       picLib.q = value;
+      picLib.limit = PIC_PAGE;
       renderPicGrid();
     }, 160);
   });
@@ -4184,9 +4827,20 @@ function openPicDock(open) {
   const els = buildPicDock();
   if (!els.dock) return;
   const show = open === undefined ? els.dock.hidden : Boolean(open);
+  const wasOpen = !els.dock.hidden;
   els.dock.hidden = !show;
+  document.body.classList.toggle('pic-open', show);
   const btn = $('#btn-covers');
   if (btn) btn.classList.toggle('active', show);
+  // The library wants the height the top bar takes: the bar folds while it is open and
+  // comes back the way she left it when the library closes.
+  if (show && !wasOpen) {
+    setupPicDockResize();
+    topbarRestore = topbarFolded();
+    setTopbarFold(true, false);
+  } else if (!show && wasOpen) {
+    setTopbarFold(topbarRestore);
+  }
   if (show) loadPicList(false);
 }
 
@@ -4194,6 +4848,13 @@ async function loadPicList(force) {
   const els = buildPicDock();
   if (!els.grid || picLib.loading) return;
   if (picLib.covers && !force) { renderPicGrid(); return; }
+  const saved = picListSaved();
+  if (saved && saved.fresh && !force) {
+    picLib.covers = saved.covers;
+    picLib.fromCache = true;
+    renderPicGrid();
+    return;
+  }
   picLib.loading = true;
   els.msg.hidden = false;
   els.msg.classList.remove('pic-msg-error');
@@ -4208,8 +4869,21 @@ async function loadPicList(force) {
       picLib.broken.clear();
     }
     picLib.covers = data.covers || [];
+    picLib.fromCache = false;
+    picListSave(picLib.covers);
     renderPicGrid();
   } catch (error) {
+    // A list already saved on this device keeps the library usable when the day's
+    // requests are used up.
+    if (saved && saved.covers.length) {
+      picLib.covers = saved.covers;
+      picLib.fromCache = true;
+      renderPicGrid();
+      els.msg.hidden = false;
+      els.msg.classList.remove('pic-msg-error');
+      els.msg.textContent = 'قائمة محفوظة من قبل — الصور المحمّلة هتظهر من الكاش.';
+      return;
+    }
     els.msg.hidden = false;
     els.msg.classList.add('pic-msg-error');
     els.msg.textContent = error.message || 'مفيش اتصال. الصور محتاجة إنترنت.';
@@ -4242,6 +4916,7 @@ function renderPicTabs() {
       picLib.cat = cat;
       picLib.sub = PIC_ALL;
       picLib.q = '';
+      picLib.limit = PIC_PAGE;
       if (els.search) els.search.value = '';
       renderPicGrid();
     });
@@ -4255,6 +4930,7 @@ function renderPicGrid() {
   const els = buildPicDock();
   if (!els.grid) return;
   renderPicTabs();
+  picRetryBar();
   els.grid.innerHTML = '';
   picLib.view = picFiltered();
   if (!picLib.view.length) {
@@ -4268,8 +4944,9 @@ function renderPicGrid() {
     return;
   }
   els.msg.hidden = true;
+  const shown = picLib.view.slice(0, picLib.limit);
   const frag = document.createDocumentFragment();
-  picLib.view.forEach((row) => {
+  shown.forEach((row) => {
     const cv = row.cv;
     const cell = document.createElement('button');
     cell.type = 'button';
@@ -4287,6 +4964,17 @@ function renderPicGrid() {
     frag.appendChild(cell);
     picWatch(cell, cv);
   });
+  if (picLib.view.length > shown.length) {
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'pic-more';
+    more.textContent = 'المزيد — ' + shown.length + ' من ' + picLib.view.length;
+    more.addEventListener('click', () => {
+      picLib.limit += PIC_PAGE;
+      renderPicGrid();
+    });
+    frag.appendChild(more);
+  }
   els.grid.appendChild(frag);
 }
 
@@ -4363,6 +5051,14 @@ function picSweepBroken() {
 async function fetchPicBlob(cv) {
   const cached = picLib.blobs.get(cv.id);
   if (cached) return cached.blob;
+  const local = await picCacheGet(cv.id);
+  if (local) {
+    const url = URL.createObjectURL(local.blob);
+    picLib.blobs.set(cv.id, {
+      blob: local.blob, url, width: local.w || 0, height: local.h || 0, type: local.type || local.blob.type,
+    });
+    return local.blob;
+  }
   await picSlot();
   try {
     const res = await coverFetch('/api/cover-image/' + cv.id);
@@ -4376,6 +5072,7 @@ async function fetchPicBlob(cv) {
     if (!check.ok) { picDiag.last = check.why; throw new Error(check.why); }
     const url = URL.createObjectURL(blob);
     picLib.blobs.set(cv.id, { blob, url, width: check.width, height: check.height, type: check.type });
+    picCachePut(cv.id, blob, check.type, check.width, check.height);
     return blob;
   } finally {
     picFree();
@@ -4403,7 +5100,16 @@ async function loadPicThumb(cv, cell) {
     picLib.broken.add(cv.id);
     cell.classList.add('pic-broken');
     cap.textContent = cap.textContent + ' — ' + (error.message || 'مش متاحة');
+    picRetryBar();
   }
+}
+
+// The bar only exists while something failed, and it never retries by itself: the
+// pictures that failed stay empty until it is pressed.
+function picRetryBar() {
+  if (!picLibEls.retryBar) return;
+  picLibEls.retryBar.hidden = picLib.broken.size === 0;
+  if (picLibEls.retryNote) picLibEls.retryNote.textContent = picLib.broken.size + ' صورة مش راجعة';
 }
 
 function blobDataUrl(blob) {
@@ -4424,6 +5130,8 @@ async function usePic(cv, cell) {
     if (cell) cell.classList.remove('pic-wait');
     if (!blob) {
       if (cell) cell.classList.add('pic-broken');
+      picLib.broken.add(cv.id);
+      picRetryBar();
       const why = picDiag.last || 'مش متاحة دلوقتي — دوسي تحديث';
       toast('الصورة مش هتنزل: ' + why, true);
       if (picLibEls.msg) {
@@ -5210,7 +5918,11 @@ function chemBranch(kind) {
   const stepX = CHEM_BOND * Math.cos(Math.PI / 6);
   const stepY = CHEM_BOND * Math.sin(Math.PI / 6);
   const len = stepX * 2;
-  const chainY = CHEM_PAD + (kind === 'ethyl' ? 2 * stepY : stepY);
+  // How much room the branch needs above the main chain, so nothing is cut off.
+  const above = kind === 'ethyl' ? 2 * stepY
+    : kind === 'tertbutyl' ? 2 * stepY
+      : kind === 'isopropyl' ? stepY : stepY;
+  const chainY = CHEM_PAD + above;
   const w = len + 2 * CHEM_PAD;
   const h = chainY + (kind === 'chain' ? stepY : 0) + CHEM_PAD;
   const mid = CHEM_PAD + stepX;
@@ -5220,6 +5932,16 @@ function chemBranch(kind) {
   } else if (kind === 'ethyl') {
     body.push(chemLine(mid, chainY, mid - stepX / 2, chainY - stepY));
     body.push(chemLine(mid - stepX / 2, chainY - stepY, mid, chainY - 2 * stepY));
+  } else if (kind === 'isopropyl') {
+    // a carbon carrying two methyls: the flat V of an isopropyl group
+    body.push(chemLine(mid, chainY, mid - stepX / 2, chainY - stepY));
+    body.push(chemLine(mid, chainY, mid + stepX / 2, chainY - stepY));
+  } else if (kind === 'tertbutyl') {
+    // three methyls on one carbon
+    body.push(chemLine(mid, chainY, mid, chainY - stepY));
+    body.push(chemLine(mid, chainY - stepY, mid - stepX / 2, chainY - 1.8 * stepY));
+    body.push(chemLine(mid, chainY - stepY, mid + stepX / 2, chainY - 1.8 * stepY));
+    body.push(chemLine(mid, chainY - stepY, mid, chainY - 2 * stepY));
   } else {
     body.push(chemLine(mid, chainY, mid, chainY - stepY));
     body.push(chemLine(mid + stepX, chainY, mid + stepX, chainY + stepY));
@@ -5263,6 +5985,82 @@ function chemArrow(len, opts) {
   body.push(chemLine(x0, mid, x1, mid));
   body.push(chemLine(x1 - head, mid - spread, x1, mid));
   body.push(chemLine(x1 - head, mid + spread, x1, mid));
+  return { w, h, svg: chemSvg(w, h, body.join('')) };
+}
+
+
+// A wedge shows a bond coming out of the page; the hashed one goes behind it. Both are
+// drawn with the same length as the plain bond, so a chain of them lines up.
+function chemWedge(len) {
+  const w = len + 2 * CHEM_PAD;
+  const h = 26;
+  const mid = h / 2;
+  const spread = 9;
+  const d = 'M ' + CHEM_PAD + ' ' + mid + ' L ' + (CHEM_PAD + len) + ' ' + (mid - spread)
+    + ' L ' + (CHEM_PAD + len) + ' ' + (mid + spread) + ' Z';
+  return { w, h, svg: chemSvg(w, h, '<path d="' + d + '" fill="#000" stroke="none"/>') };
+}
+
+function chemHashWedge(len) {
+  const w = len + 2 * CHEM_PAD;
+  const h = 26;
+  const mid = h / 2;
+  const bars = 6;
+  const body = [];
+  for (let i = 0; i < bars; i += 1) {
+    const t = i / (bars - 1);
+    const x = CHEM_PAD + t * len;
+    const half = 1.4 + t * 8;
+    body.push(chemLine(x, mid - half, x, mid + half, ' stroke-width="' + chemNum(1.6 + t * 2.6) + '"'));
+  }
+  return { w, h, svg: chemSvg(w, h, body.join('')) };
+}
+
+// Two benzene rings sharing a side: naphthalene.
+function chemNaphthalene() {
+  const r = CHEM_BOND;
+  const dx = r * Math.sqrt(3);
+  const w = 2 * r + dx + 2 * CHEM_PAD;
+  const h = 2 * r + 2 * CHEM_PAD;
+  const c1 = { x: CHEM_PAD + r, y: h / 2 };
+  const c2 = { x: c1.x + dx, y: h / 2 };
+  const ringPoints = (c) => {
+    const pts = [];
+    for (let i = 0; i < 6; i += 1) {
+      const a = ((-90 + i * 60) * Math.PI) / 180;
+      pts.push({ x: c.x + r * Math.cos(a), y: c.y + r * Math.sin(a) });
+    }
+    return pts;
+  };
+  const a = ringPoints(c1);
+  const b = ringPoints(c2);
+  const body = [chemPath(chemRingPath(a)), chemPath(chemRingPath(b))];
+  // The shared side is drawn once by each ring; the double bonds go on the free sides.
+  [0, 2, 4].forEach((i) => {
+    body.push(chemInnerBond(a[i], a[(i + 1) % 6], c1.x, c1.y, 10, 0.17));
+  });
+  [1, 3, 5].forEach((i) => {
+    body.push(chemInnerBond(b[i], b[(i + 1) % 6], c2.x, c2.y, 10, 0.17));
+  });
+  return { w, h, svg: chemSvg(w, h, body.join('')) };
+}
+
+// A reaction arrow with the reagent written over it: [O] for oxidation, [H] for
+// reduction — the way it is written in the Egyptian secondary books.
+function chemArrowLabelled(len, label) {
+  const w = len + 2 * CHEM_PAD;
+  const h = 64 + 2 * CHEM_PAD;
+  const mid = h - CHEM_PAD - 18;
+  const head = 13;
+  const spread = 8;
+  const body = [
+    chemLine(CHEM_PAD, mid, CHEM_PAD + len, mid),
+    chemLine(CHEM_PAD + len - head, mid - spread, CHEM_PAD + len, mid),
+    chemLine(CHEM_PAD + len - head, mid + spread, CHEM_PAD + len, mid),
+    '<text x="' + chemNum(w / 2) + '" y="' + chemNum(mid - 14) + '" text-anchor="middle"'
+      + ' font-family="Cairo, system-ui, sans-serif" font-size="22" font-weight="700" fill="#000">'
+      + label + '</text>',
+  ];
   return { w, h, svg: chemSvg(w, h, body.join('')) };
 }
 
@@ -5319,6 +6117,11 @@ const CHEM_KEYS = [
   { id: 'bondLeft', tab: 'bonds', name: 'للشمال', draw: () => chemBond(CHEM_BOND, 1) },
   { id: 'bondUp', tab: 'bonds', name: 'لأعلى', draw: () => chemBond(CHEM_BOND, 1, { vertical: true }) },
   { id: 'bondDown', tab: 'bonds', name: 'لأسفل', draw: () => chemBond(CHEM_BOND, 1, { vertical: true }) },
+  { id: 'bond2v', tab: 'bonds', name: 'مزدوجة رأسية', draw: () => chemBond(CHEM_BOND, 2, { vertical: true }) },
+  { id: 'bond3v', tab: 'bonds', name: 'ثلاثية رأسية', draw: () => chemBond(CHEM_BOND, 3, { vertical: true }) },
+  { id: 'bond2dash', tab: 'bonds', name: 'مزدوجة متقطعة', draw: () => chemBond(CHEM_BOND, 2, { dash: '7 6' }) },
+  { id: 'bondWedge', tab: 'bonds', name: 'رابطة أمامية (مجسّمة)', draw: () => chemWedge(CHEM_BOND) },
+  { id: 'bondHash', tab: 'bonds', name: 'رابطة خلفية (هاشور)', draw: () => chemHashWedge(CHEM_BOND) },
 
   // ---- حلقات ----
   { id: 'ringBenzene', tab: 'rings', name: 'حلقة بنزين', draw: () => chemRing(6, CHEM_BOND, { doubleBonds: true }) },
@@ -5326,6 +6129,9 @@ const CHEM_KEYS = [
   { id: 'ringHex', tab: 'rings', name: 'سيكلوهكسان', draw: () => chemRing(6, CHEM_BOND) },
   { id: 'ringPent', tab: 'rings', name: 'سيكلوبنتان', draw: () => chemRing(5, CHEM_BOND) },
   { id: 'ringBut', tab: 'rings', name: 'سيكلوبيوتان', draw: () => chemRing(4, CHEM_BOND) },
+  { id: 'ringHept', tab: 'rings', name: 'سيكلوهيبتان', draw: () => chemRing(7, CHEM_BOND) },
+  { id: 'ringOct', tab: 'rings', name: 'سيكلواوكتان', draw: () => chemRing(8, CHEM_BOND) },
+  { id: 'ringNaph', tab: 'rings', name: 'نفثالين (حلقتين)', draw: () => chemNaphthalene() },
 
   // ---- سلاسل ----
   { id: 'chain3', tab: 'chains', name: 'متعرج ٣ ذرات', draw: () => chemZigzag(3) },
@@ -5335,6 +6141,10 @@ const CHEM_KEYS = [
   { id: 'branchMethyl', tab: 'chains', name: 'فرع ميثيل', draw: () => chemBranch('methyl') },
   { id: 'branchEthyl', tab: 'chains', name: 'فرع إيثيل', draw: () => chemBranch('ethyl') },
   { id: 'branchChain', tab: 'chains', name: 'سلسلة متفرعة', draw: () => chemBranch('chain') },
+  { id: 'chain6', tab: 'chains', name: 'متعرج ٦ ذرات', draw: () => chemZigzag(6) },
+  { id: 'chain7', tab: 'chains', name: 'متعرج ٧ ذرات', draw: () => chemZigzag(7) },
+  { id: 'branchIso', tab: 'chains', name: 'فرع إيزوبروبيل', draw: () => chemBranch('isopropyl') },
+  { id: 'branchTert', tab: 'chains', name: 'فرع ثالثي بوتيل', draw: () => chemBranch('tertbutyl') },
 
   // ---- مجموعات وظيفية ----
   { id: 'gOH', tab: 'groups', name: 'هيدروكسيل', text: 'OH' },
@@ -5354,12 +6164,22 @@ const CHEM_KEYS = [
   { id: 'gI', tab: 'groups', name: 'يود', text: 'I' },
   { id: 'gCH3', tab: 'groups', name: 'ميثيل', text: 'CH₃' },
   { id: 'gC2H5', tab: 'groups', name: 'إيثيل', text: 'C₂H₅' },
+  { id: 'gCONH2', tab: 'groups', name: 'أميد', text: 'CONH₂' },
+  { id: 'gNH', tab: 'groups', name: 'أمين ثانوي', text: 'NH' },
+  { id: 'gOC2H5', tab: 'groups', name: 'إيثوكسي', text: 'OC₂H₅' },
+  { id: 'gC6H5', tab: 'groups', name: 'فينيل', text: 'C₆H₅' },
+  { id: 'gCH2', tab: 'groups', name: 'ميثيلين', text: 'CH₂' },
+  { id: 'gNplus', tab: 'groups', name: 'أمونيوم', text: 'N⁺' },
+  { id: 'gR', tab: 'groups', name: 'جذر R', text: 'R' },
 
   // ---- أسهم ----
   { id: 'arrowReact', tab: 'arrows', name: 'سهم تفاعل', draw: () => chemArrow(90) },
   { id: 'arrowEq', tab: 'arrows', name: 'سهم اتزان', draw: () => chemArrow(90, { equilibrium: true }) },
   { id: 'arrowCond', tab: 'arrows', name: 'سهم بظروف', draw: () => chemArrow(120, { tall: true }) },
   { id: 'arrowUp', tab: 'arrows', name: 'سهم تصاعدي', draw: () => chemArrow(80, { vertical: true }) },
+  { id: 'arrowOx', tab: 'arrows', name: 'سهم أكسدة [O]', draw: () => chemArrowLabelled(110, '[O]') },
+  { id: 'arrowRed', tab: 'arrows', name: 'سهم اختزال [H]', draw: () => chemArrowLabelled(110, '[H]') },
+  { id: 'arrowLong', tab: 'arrows', name: 'سهم طويل', draw: () => chemArrow(160) },
 
   // ---- شحنات ورموز ----
   { id: 'chargePlus', tab: 'symbols', name: 'شحنة +', draw: () => chemCharge('plus') },
