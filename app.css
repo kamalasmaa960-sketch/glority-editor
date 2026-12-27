@@ -1,8 +1,12 @@
 /* app.css — Ebook Studio shared styles (dashboard + editor). */
 
+/* Cairo is the whole interface, so it is served as a woff2 subset: Arabic, the Arabic
+   presentation forms and basic Latin only — 107 KB instead of 600 KB, same shapes. The
+   old .ttf stays as a fallback for a browser without woff2. */
 @font-face {
   font-family: 'Cairo';
-  src: url('Cairo.ttf') format('truetype-variations');
+  src: url('Cairo-subset.woff2') format('woff2'),
+       url('Cairo.ttf') format('truetype-variations');
   font-weight: 200 1000;
   font-display: swap;
 }
@@ -1282,3 +1286,85 @@ button:disabled { opacity: 0.45; cursor: default; }
 }
 .bg-tol input[type="range"] { flex: 1 1 auto; accent-color: var(--purple); }
 .bg-tol b { min-width: 30px; text-align: center; font-variant-numeric: tabular-nums; }
+
+/* ---------- picture library: the category chips sit under the search box ----------
+   With the top bar folded the chips were the only filter on screen, so they move up to
+   sit right under the search field and stay there while the grid scrolls. */
+.pic-dock-head { order: 0; }
+.pic-dock .pic-dock-bar { order: 1; }
+.pic-dock .pic-tabs { order: 2; }
+.pic-dock .pic-dock-bar-2 { order: 3; }
+.pic-dock .pic-retry-bar { order: 4; }
+.pic-dock .pic-msg { order: 5; }
+.pic-dock .pic-grid { order: 6; }
+.pic-dock .pic-tabs {
+  border-bottom: 1px solid var(--hairline);
+  padding: 6px 8px;
+  gap: 5px;
+}
+.pic-dock .pic-tab { font-size: 12px; min-height: 30px; }
+
+/* ---------- the side panel has to scroll all the way down at any height ----------
+   In landscape on a phone (and on a short laptop window) the last rows of the panel were
+   cut off: the panel is a flex column, and without min-height: 0 its body refused to
+   shrink, so the overflow never became a scrollbar. */
+.editor-panel { min-height: 0; max-height: 100%; }
+.panel-body {
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 32px;
+}
+@media (max-width: 860px) {
+  .editor-panel { overflow: hidden; }
+  .panel-body { padding-bottom: 40px; }
+}
+
+/* A short screen (a phone held sideways, a small laptop window): the picture column keeps
+   the search, the chips and the grid, and gives up the row of extras so the pictures still
+   get room. */
+@media (max-height: 560px) {
+  .pic-dock .pic-dock-bar-2 { display: none; }
+  .pic-dock-head { padding: 1px 8px; }
+  .pic-dock-title { font-size: 12px; }
+  .pic-dock-close { width: 26px; height: 26px; font-size: 15px; }
+  .pic-dock-bar { padding: 3px 8px; }
+  .pic-search { min-height: 32px; }
+  .pic-tabs { padding: 4px 8px; gap: 4px; }
+  .pic-tab { min-height: 26px; font-size: 11px; padding: 0 8px; }
+  .editor-pages { padding: 2px 6px; }
+  .editor-pages .add-page-btn { width: 30px; min-width: 30px; height: 30px; }
+}
+
+@media (max-height: 560px) {
+  /* one scrolling row of chips instead of two, so the pictures keep the height */
+  .pic-dock .pic-tabs { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; }
+  .pic-dock .pic-tab { flex: 0 0 auto; }
+}
+
+/* ---------- the font library inside the properties panel ---------- */
+.font-box { margin: 4px 0 10px; }
+.font-box:empty { display: none; }
+.font-box .glora-fonts[data-mode="inline"] { display: block; background: transparent; }
+.font-box .glora-fonts__panel {
+  width: 100% !important;
+  max-height: 360px !important;
+  border-radius: 10px !important;
+  border: 1px solid var(--hairline);
+  box-shadow: none !important;
+}
+.font-box .glora-fonts__list { max-height: 220px !important; }
+
+/* ---------- AI background removal: a real progress bar ---------- */
+.bg-progress {
+  height: 10px; border-radius: 6px; overflow: hidden;
+  background: var(--surface-2); border: 1px solid var(--hairline);
+  margin: 8px 0 4px;
+}
+.bg-progress[hidden] { display: none; }
+.bg-progress > i {
+  display: block; height: 100%; width: 0;
+  background: var(--purple); border-radius: 6px;
+  transition: width 0.25s ease;
+}
+.bg-dialog .dialog-actions { flex-wrap: wrap; gap: 8px; }

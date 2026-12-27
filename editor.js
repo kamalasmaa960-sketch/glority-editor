@@ -1110,6 +1110,17 @@ async function open3dDialog(target) {
   shape3dDialog(initial, base && initial.extrudeSource ? initial.extrudeSource : source, (cv, params) => place3d(cv, params, target));
 }
 
+// A 3D shape on the page keeps the settings it was made with, so its colour and angle can
+// be changed after it is placed: double-clicking it opens the same dialog again.
+function bind3dDblClick() {
+  if (!canvas || canvas.__dbl3d) return;
+  canvas.__dbl3d = true;
+  canvas.on('mouse:dblclick', (event) => {
+    const target = event && event.target;
+    if (target && target._3d) open3dDialog(target);
+  });
+}
+
 $('#btn-3d').addEventListener('click', () => {
   document.querySelectorAll('.tool-pop').forEach((p) => { p.hidden = true; });
   open3dDialog(null);
@@ -1783,12 +1794,30 @@ function confirmCrop() {
     const mirY = Boolean(obj.flipY) !== (obj.scaleY < 0);
     if (mirX) nx = obj.width - nx - nw;
     if (mirY) ny = obj.height - ny - nh;
-    const el = obj._originalElement || obj._element;
+    // The pixels that are on the page now — not the ones the picture was first loaded
+    // with. Otherwise a second crop starts again from the whole picture and the first
+    // crop is lost.
+    const el = obj._element || obj._originalElement;
+    const elW = el.naturalWidth || el.width || obj.width;
+    const elH = el.naturalHeight || el.height || obj.height;
+    const ratioX = obj.width ? elW / obj.width : 1;
+    const ratioY = obj.height ? elH / obj.height : 1;
+    let sx0 = nx * ratioX;
+    let sy0 = ny * ratioY;
+    let sw0 = nw * ratioX;
+    let sh0 = nh * ratioY;
+    // a flipped picture shows its other edge at the same place
+    if (obj.flipX) sx0 = elW - sx0 - sw0;
+    if (obj.flipY) sy0 = elH - sy0 - sh0;
+    sx0 = Math.max(0, Math.min(elW - 4, sx0));
+    sy0 = Math.max(0, Math.min(elH - 4, sy0));
+    sw0 = Math.max(4, Math.min(sw0, elW - sx0));
+    sh0 = Math.max(4, Math.min(sh0, elH - sy0));
     const off = document.createElement('canvas');
-    off.width = Math.max(1, Math.round(nw));
-    off.height = Math.max(1, Math.round(nh));
+    off.width = Math.max(1, Math.round(sw0));
+    off.height = Math.max(1, Math.round(sh0));
     const ctx = off.getContext('2d');
-    ctx.drawImage(el, nx, ny, nw, nh, 0, 0, off.width, off.height);
+    ctx.drawImage(el, sx0, sy0, sw0, sh0, 0, 0, off.width, off.height);
     const finish = (maskCanvas) => {
     if (maskCanvas) {
       ctx.globalCompositeOperation = 'destination-in';
@@ -1799,7 +1828,7 @@ function confirmCrop() {
     fabric.Image.fromURL(newSrc, (img) => {
       // the object now shows different pixels, so its asset id has to follow them
       replaceImagePixels(obj, img.getElement(), newSrc);
-      obj.set({ left: ix, top: iy, width: off.width, height: off.height, cropX: 0, cropY: 0, scaleX: sx, scaleY: sy, flipX: mirX, flipY: mirY, clipPath: null });
+      obj.set({ left: ix, top: iy, width: off.width, height: off.height, cropX: 0, cropY: 0, scaleX: sx, scaleY: sy, flipX: Boolean(obj.flipX), flipY: Boolean(obj.flipY), clipPath: null });
       obj.dirty = true;
       obj.setCoords();
       endCrop();
@@ -2067,6 +2096,8 @@ function imagePropsPanel(panel, obj) {
       L('بتمسح الخلفية السادة من الحواف — بيضا أو لون واحد', 'Clears a plain background from the edges — white or one colour')));
     wrap.appendChild(miniBtn(L('إزالة بالذكاء الاصطناعي', 'Remove with AI'), () => bgAiDialog(obj), false,
       L('لأي صورة — بيتحمّل الموديل أول مرة بس', 'For any picture — the model downloads the first time only')));
+    wrap.appendChild(miniBtn(L('اعملي ستيكر', 'Make a sticker'), () => stickerDialog(obj), false,
+      L('خلفية متشالة + إطار أبيض + حواف ناعمة + ظل، ويتحفظ في مكتبة الستيكرات', 'Cut background, white outline, soft edges, shadow — saved to the sticker library')));
     return wrap;
   })()));
 
@@ -3088,6 +3119,13 @@ function syncProps() {
     fontSel.value = obj.fontFamily || 'Cairo';
     fontSel.addEventListener('change', () => setProp({ fontFamily: fontSel.value }));
     panel.appendChild(propRow(t('font'), fontSel));
+    // The library opens right here, over the properties panel.
+    const fontLibBtn = miniBtn(L('مكتبة الخطوط', 'Font library'), () => toggleFontLibrary(fontLibBox), false,
+      L('تفتح هنا فوق اللوحة — اختاري الخط وبعدها ظبطي باقي السمات', 'Opens here over the panel — pick the font, then set the rest'));
+    panel.appendChild(propRow(L('الخطوط', 'Fonts'), fontLibBtn));
+    const fontLibBox = document.createElement('div');
+    fontLibBox.className = 'font-box';
+    panel.appendChild(fontLibBox);
     panel.appendChild(propRow(t('fontSize'), numInput(obj.fontSize || 22, (v) => setProp({ fontSize: Math.max(6, v) }), 6, 400)));
     fillPanel(panel, t('textColor'), obj);
     const styles = document.createElement('div');
@@ -3102,13 +3140,31 @@ function syncProps() {
     aligns.appendChild(miniBtn('≡', () => setProp({ textAlign: 'center' }), obj.textAlign === 'center', t('alignCenter')));
     aligns.appendChild(miniBtn('⇤', () => setProp({ textAlign: 'left' }), obj.textAlign === 'left', t('alignLeft')));
     panel.appendChild(propRow(t('align'), aligns));
-    panel.appendChild(propRow(t('lineHeight'), numInput(obj.lineHeight || 1.4, (v) => setProp({ lineHeight: Math.max(0.6, v) }), 0.6, 4)));
+    panel.appendChild(propRow(L('المسافة بين السطور', 'Line height'), textRangeRow(
+      L('السطور', 'Lines'),
+      Math.min(2.5, Math.max(0.8, Number(obj.lineHeight) || 1.4)),
+      '0.8', '2.5', '0.05',
+      (v) => Number(v).toFixed(2),
+      (v) => { obj.set('lineHeight', v); obj.dirty = true; canvas.requestRenderAll(); },
+      () => { pushHistory(); scheduleSave(); })));
     const dirRow = document.createElement('div');
     dirRow.className = 'prop-btns';
     dirRow.appendChild(miniBtn('RTL', () => setProp({ direction: 'rtl', textAlign: 'right' }), obj.direction !== 'ltr', t('rtl')));
     dirRow.appendChild(miniBtn('LTR', () => setProp({ direction: 'ltr', textAlign: 'left' }), obj.direction === 'ltr', t('ltr')));
     panel.appendChild(propRow(t('direction'), dirRow));
-    panel.appendChild(propRow(L('تباعد الحروف', 'Letter spacing'), numInput(obj.charSpacing || 0, (v) => setProp({ charSpacing: v }), -200, 2000)));
+    // fabric keeps letter spacing in thousandths of the font size; the slider speaks pixels
+    const spacingPx = ((Number(obj.charSpacing) || 0) * (Number(obj.fontSize) || 40)) / 1000;
+    panel.appendChild(propRow(L('تباعد الحروف', 'Letter spacing'), textRangeRow(
+      L('بكسل', 'px'),
+      Math.min(20, Math.max(-2, Math.round(spacingPx * 10) / 10)),
+      '-2', '20', '0.5',
+      (v) => v + 'px',
+      (v) => {
+        obj.set('charSpacing', (v / (Number(obj.fontSize) || 40)) * 1000);
+        obj.dirty = true;
+        canvas.requestRenderAll();
+      },
+      () => { pushHistory(); scheduleSave(); })));
     const look = document.createElement('div');
     look.className = 'prop-btns';
     look.appendChild(miniBtn(L('ظل', 'Shadow'), () => toggleTextShadow(obj), hasTextShadow(obj), L('ظل خلف النص', 'Shadow behind the text')));
@@ -3119,6 +3175,28 @@ function syncProps() {
     }, Boolean(obj.stroke && obj.strokeWidth), L('حدود حوالين الحروف', 'Outline around the letters')));
     panel.appendChild(propRow(L('شكل النص', 'Text look'), look));
     panel.appendChild(propRow(L('إمالة النص', 'Skew the text'), skewRow(obj)));
+    // A weight only shows for a family that really has more than one face; a single-weight
+    // font keeps the value it had instead of being stretched into a fake bold.
+    const weightNow = Number(obj.fontWeight) || 400;
+    const weightInfo = fontWeightInfo(obj);
+    if (weightInfo.weights.length > 1 || weightNow !== 400) {
+      panel.appendChild(propRow(L('سُمك الخط', 'Font weight'), textRangeRow(
+        L('الوزن', 'Weight'),
+        weightNow,
+        String(weightInfo.min), String(weightInfo.max), '100',
+        (v) => String(v),
+        (v) => {
+          const before = obj.fontWeight;
+          try {
+            obj.set('fontWeight', v);
+            obj.dirty = true;
+            canvas.requestRenderAll();
+          } catch (error) {
+            obj.set('fontWeight', before);
+          }
+        },
+        () => { pushHistory(); scheduleSave(); })));
+    }
     if (obj.stroke && obj.strokeWidth) {
       const edge = document.createElement('div');
       edge.className = 'prop-btns';
@@ -3982,6 +4060,54 @@ window.addEventListener('beforeunload', () => {
 
 // ---------- init ----------
 
+// ---------- no polling ----------
+// gate.js asks the server who she is every minute while the page is open. That is a habit
+// in the code, not a need: the answer does not change between two minutes of work. Those
+// three endpoints are answered from the last real reply, and the cache is dropped when the
+// tab comes back to the front — one real check on return, none while she works.
+const API_STILL_OK = /^\/api\/(me|public|referral)\b/;
+const apiReplyCache = new Map();
+
+function installApiCache() {
+  if (window.__apiCacheInstalled || typeof window.fetch !== 'function') return;
+  window.__apiCacheInstalled = true;
+  const original = window.fetch.bind(window);
+  window.fetch = function (input, init) {
+    const url = typeof input === 'string' ? input : (input && input.url) || '';
+    const path = url.replace(location.origin, '');
+    const method = String((init && init.method) || 'GET').toUpperCase();
+    if (method !== 'GET' || !API_STILL_OK.test(path)) {
+      if (method !== 'GET') apiReplyCache.clear();
+      return original(input, init);
+    }
+    const hit = apiReplyCache.get(path);
+    if (hit && Date.now() - hit.at < 30 * 60 * 1000) {
+      return Promise.resolve(new Response(hit.body, {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }));
+    }
+    // the reply is read and kept before it is handed back, so the very next ask for the
+    // same answer already finds it
+    return original(input, init).then(async (res) => {
+      try {
+        const body = await res.clone().text();
+        apiReplyCache.set(path, { at: Date.now(), body });
+      } catch (error) { /* a body already read is fine to leave alone */ }
+      return res;
+    });
+  };
+  let hiddenAt = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+    // back after a real absence: one check. A quick switch of tabs keeps the answer.
+    if (hiddenAt && Date.now() - hiddenAt > 2 * 60 * 1000) apiReplyCache.clear();
+    hiddenAt = 0;
+  });
+}
+
+installApiCache();
+
 // ---------- background removal: a plain background, cleared from the edges ----------
 // A picture drawn or photographed on a plain background (white paper, one colour) is
 // cleared by a flood fill that starts at the four edges and spreads through every pixel
@@ -4187,6 +4313,23 @@ function aiBgModule() {
   return aiBgLoading;
 }
 
+const AI_BG_MAX = 1024;
+const AI_BG_TIMEOUT_MS = 60000;
+
+// The smallest model first, on the GPU if the browser allows it and on the CPU if not.
+async function aiRemove(blob, onProgress, shouldStop) {
+  const mod = await aiBgModule();
+  const removeBackground = mod.removeBackground || (mod.default && mod.default.removeBackground);
+  if (typeof removeBackground !== 'function') throw new Error('model failed to load');
+  const base = { model: 'isnet_quint8', progress: onProgress };
+  try {
+    return await removeBackground(blob, Object.assign({}, base, { device: 'gpu' }));
+  } catch (error) {
+    if (shouldStop && shouldStop()) throw error;
+    return await removeBackground(blob, Object.assign({}, base, { device: 'cpu' }));
+  }
+}
+
 function bgAiDialog(obj) {
   const source = bgSourceCanvas(obj);
   if (!source) { toast(L('مقدرتش أقرا الصورة', 'Could not read that picture'), true); return; }
@@ -4197,7 +4340,9 @@ function bgAiDialog(obj) {
     + '<p class="dialog-sub">' + L('بتشتغل على أي صورة — أشخاص وأشياء وخلفيات مش سادة. أول مرة بتاخد وقت أطول لأن الموديل بيتحمّل، وبعدها بيتحفظ في المتصفح.',
       'Works on any picture — people, objects, busy backgrounds. The first time takes longer because the model downloads; after that it is kept in the browser.') + '</p>'
     + '<div class="bg-preview"><canvas id="ai-prev"></canvas><span class="bg-prev-note" id="ai-note">' + L('جاهزة', 'Ready') + '</span></div>'
+    + '<div class="bg-progress" id="ai-prog" hidden><i id="ai-bar"></i></div>'
     + '<div class="dialog-actions">'
+    + '<button class="btn btn-ghost" id="ai-plain" hidden>' + L('إزالة الخلفية السادة', 'Plain removal') + '</button>'
     + '<button class="btn btn-ghost" id="ai-cancel">' + L('إلغاء', 'Cancel') + '</button>'
     + '<button class="btn btn-primary" id="ai-go">' + L('ابدأي', 'Start') + '</button>'
     + '</div></div>';
@@ -4205,6 +4350,10 @@ function bgAiDialog(obj) {
   const prev = back.querySelector('#ai-prev');
   const note = back.querySelector('#ai-note');
   const go = back.querySelector('#ai-go');
+  const cancel = back.querySelector('#ai-cancel');
+  const plain = back.querySelector('#ai-plain');
+  const prog = back.querySelector('#ai-prog');
+  const bar = back.querySelector('#ai-bar');
   const pctx = prev.getContext('2d');
   const small = document.createElement('canvas');
   const shrink = Math.min(1, 320 / Math.max(source.width, source.height));
@@ -4216,47 +4365,98 @@ function bgAiDialog(obj) {
   pctx.drawImage(small, 0, 0);
 
   let closed = false;
-  const close = () => { closed = true; back.remove(); };
-  back.querySelector('#ai-cancel').addEventListener('click', close);
+  let cancelled = false;
+  let timer = 0;
+  const close = () => { closed = true; cancelled = true; clearTimeout(timer); back.remove(); };
+  cancel.addEventListener('click', close);
   back.addEventListener('click', (event) => { if (event.target === back) close(); });
+  plain.addEventListener('click', () => { close(); bgDialog(obj); });
+
+  const setPercent = (share) => {
+    prog.hidden = false;
+    bar.style.width = Math.max(0, Math.min(100, share)) + '%';
+  };
 
   go.addEventListener('click', async () => {
     go.disabled = true;
+    prog.hidden = false;
+    setPercent(2);
     note.textContent = L('بتحمّل الموديل… أول مرة بس', 'Loading the model… first time only');
+    const started = Date.now();
+    // A slow device must not leave her waiting: after a minute the attempt is dropped and
+    // she is offered the plain removal instead.
+    timer = setTimeout(() => {
+      if (closed) return;
+      cancelled = true;
+      go.disabled = false;
+      prog.hidden = true;
+      plain.hidden = false;
+      note.textContent = L('الطريقة دي مش مناسبة للجهاز ده — جرّبي إزالة الخلفية السادة',
+        'This method does not suit this device — try the plain removal');
+    }, AI_BG_TIMEOUT_MS);
     try {
-      const mod = await aiBgModule();
-      const removeBackground = mod.removeBackground || (mod.default && mod.default.removeBackground);
-      if (typeof removeBackground !== 'function') throw new Error('الموديل مش راضي يتحمّل');
-      const blob = await new Promise((resolve) => source.toBlob(resolve, 'image/png'));
-      if (!blob) throw new Error('مقدرتش أجهّز الصورة');
-      const out = await removeBackground(blob, {
-        progress: (key, current, total) => {
-          if (closed || !total) return;
-          const share = Math.round((current / total) * 100);
-          if (share >= 0 && share <= 100) note.textContent = L('شغالة… ' + share + '٪', 'Working… ' + share + '%');
-        },
-      });
-      if (closed) return;
-      const dataUrl = await blobDataUrl(out);
-      const boxW = obj.width * obj.scaleX;
-      const boxH = obj.height * obj.scaleY;
-      const img = new Image();
-      img.onload = () => {
-        replaceImagePixels(obj, img, dataUrl);
-        obj.set({ scaleX: boxW / obj.width, scaleY: boxH / obj.height });
-        obj.setCoords();
-        canvas.requestRenderAll();
-        pushHistory();
-        scheduleSave();
-        syncProps();
-        close();
-        toast(L('الخلفية اتشالت بالذكاء الاصطناعي', 'Background removed with AI'));
+      // The model runs on a copy no bigger than AI_BG_MAX, then the result is scaled back
+      // up to the picture's own size.
+      const scale = Math.min(1, AI_BG_MAX / Math.max(source.width, source.height));
+      const work = document.createElement('canvas');
+      work.width = Math.max(1, Math.round(source.width * scale));
+      work.height = Math.max(1, Math.round(source.height * scale));
+      work.getContext('2d').drawImage(source, 0, 0, work.width, work.height);
+      const blob = await new Promise((resolve) => work.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error('no blob');
+      // The library reports each stage on its own 0-100 scale, so the download is mapped to
+      // the first 45% and the work to the rest, and the bar never walks backwards.
+      let shown = 0;
+      const out = await aiRemove(blob, (key, current, total) => {
+        if (closed || cancelled || !total) return;
+        const stage = String(key || '');
+        const share = Math.max(0, Math.min(1, current / total));
+        const mapped = stage.indexOf('fetch') === 0 ? Math.round(share * 45) : 45 + Math.round(share * 55);
+        if (mapped <= shown) return;
+        shown = mapped;
+        setPercent(mapped);
+        note.textContent = L('شغالة… ' + mapped + '٪', 'Working… ' + mapped + '%');
+      }, () => closed || cancelled);
+      clearTimeout(timer);
+      if (closed || cancelled) return;
+      setPercent(100);
+      const outUrl = URL.createObjectURL(out);
+      const cut = new Image();
+      cut.onload = () => {
+        URL.revokeObjectURL(outUrl);
+        if (closed) return;
+        const full = document.createElement('canvas');
+        full.width = source.width;
+        full.height = source.height;
+        full.getContext('2d').drawImage(cut, 0, 0, full.width, full.height);
+        const dataUrl = full.toDataURL('image/png');
+        const boxW = obj.width * obj.scaleX;
+        const boxH = obj.height * obj.scaleY;
+        const img = new Image();
+        img.onload = () => {
+          replaceImagePixels(obj, img, dataUrl);
+          obj.set({ scaleX: boxW / obj.width, scaleY: boxH / obj.height });
+          obj.setCoords();
+          canvas.requestRenderAll();
+          pushHistory();
+          scheduleSave();
+          syncProps();
+          const seconds = Math.round((Date.now() - started) / 100) / 10;
+          close();
+          toast(L('الخلفية اتشالت بالذكاء الاصطناعي في ' + seconds + ' ثانية', 'Background removed with AI in ' + seconds + 's'));
+        };
+        img.onerror = () => { note.textContent = L('الصورة الناتجة مش راضية تتحمّل', 'The result would not load'); go.disabled = false; };
+        img.src = dataUrl;
       };
-      img.onerror = () => { note.textContent = L('الصورة الناتجة مش راضية تتحمّل', 'The result would not load'); go.disabled = false; };
-      img.src = dataUrl;
+      cut.onerror = () => { note.textContent = L('الصورة الناتجة مش راضية تتحمّل', 'The result would not load'); go.disabled = false; };
+      cut.src = outUrl;
     } catch (error) {
+      clearTimeout(timer);
       if (closed) return;
-      note.textContent = L('مش راضي يشتغل — اتأكدي من النت وحاولي تاني', 'It did not run — check the connection and try again');
+      prog.hidden = true;
+      plain.hidden = false;
+      note.textContent = L('مش راضي يشتغل — اتأكدي من النت وحاولي تاني، أو استخدمي إزالة الخلفية السادة',
+        'It did not run — check the connection and try again, or use the plain removal');
       go.disabled = false;
     }
   });
@@ -4270,23 +4470,38 @@ function bgAiDialog(obj) {
 // chosen font lands on the text that is selected on the page — as a real text property,
 // which is saved with the page and comes out in the export.
 
+// fonts-bundle.js carries the Arabic fonts kept with the editor; fonts-online.js adds the
+// Google catalogue (about two thousand families) and reads the local list out of the first
+// file, so it has to be injected second. Neither one loads with the page: both arrive on
+// the first press of the library button.
 const FONTS_BUNDLE_SRC = 'fonts-bundle.js';
+const FONTS_ONLINE_SRC = 'fonts-online.js';
 let fontsBundleLoading = null;
 
-function loadFontsBundle() {
-  if (window.GloraFonts) return Promise.resolve(window.GloraFonts);
-  if (fontsBundleLoading) return fontsBundleLoading;
-  fontsBundleLoading = new Promise((resolve, reject) => {
+function injectScriptOnce(src) {
+  return new Promise((resolve, reject) => {
     const script = document.createElement('script');
-    script.src = FONTS_BUNDLE_SRC;
+    script.src = src;
     script.async = true;
-    script.onload = () => resolve(window.GloraFonts || null);
-    script.onerror = () => reject(new Error('fonts bundle failed'));
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error('font script failed: ' + src));
     document.head.appendChild(script);
-  }).catch((error) => {
-    fontsBundleLoading = null;
-    throw error;
   });
+}
+
+function loadFontsBundle() {
+  if (window.__gloraFontsReady) return Promise.resolve(window.GloraFonts);
+  if (fontsBundleLoading) return fontsBundleLoading;
+  fontsBundleLoading = injectScriptOnce(FONTS_BUNDLE_SRC)
+    .then(() => injectScriptOnce(FONTS_ONLINE_SRC))
+    .then(() => {
+      window.__gloraFontsReady = true;
+      return window.GloraFonts || null;
+    })
+    .catch((error) => {
+      fontsBundleLoading = null;
+      throw error;
+    });
   return fontsBundleLoading;
 }
 
@@ -4312,6 +4527,45 @@ function applyFontToSelection(stack) {
   toast(L('الخط اتطبق على النص', 'Font applied to the text'));
 }
 
+// The font library opens inside the properties panel, right under the font row, so the
+// font and its size, slant, spacing, line height and weight all sit in one place.
+async function toggleFontLibrary(host) {
+  if (!host) return;
+  if (host.dataset.open === '1') {
+    try { if (window.GloraFonts && window.GloraFonts.close) window.GloraFonts.close(); } catch (error) { /* ignore */ }
+    host.innerHTML = '';
+    host.dataset.open = '0';
+    return;
+  }
+  host.textContent = L('بجهّز مكتبة الخطوط…', 'Loading the font library…');
+  try {
+    const api = await loadFontsBundle();
+    if (!api) throw new Error('no api');
+    api.onApply = (family, stack) => applyFontToSelection(stack || family);
+    api.getTargets = null;
+    host.innerHTML = '';
+    api.mount(host);
+    host.dataset.open = '1';
+  } catch (error) {
+    host.textContent = L('مكتبة الخطوط مش راضية تتحمّل — اتأكدي من النت وحاولي تاني', 'The font library would not load — check the connection and try again');
+  }
+}
+
+function openFontLibraryForSelection() {
+  const picked = textObjectsSelected()[0];
+  const anyText = picked || canvas.getObjects().find((o) => o.type === 'i-text' || o.type === 'textbox');
+  if (anyText) {
+    canvas.setActiveObject(anyText);
+    canvas.requestRenderAll();
+    syncProps();
+  }
+  const tab = document.getElementById('tab-props');
+  if (tab) tab.click();
+  const host = document.querySelector('#panel-props .font-box');
+  if (host) toggleFontLibrary(host);
+  else toast(L('اختاري نص الأول عشان تفتح مكتبة الخطوط', 'Select some text first, then open the font library'), true);
+}
+
 function fontsSetup() {
   const topbar = document.querySelector('.editor-topbar');
   if (!topbar || document.getElementById('btn-fonts')) return;
@@ -4326,11 +4580,7 @@ function fontsSetup() {
     btn.dataset.loading = '1';
     btn.classList.add('active');
     try {
-      const api = await loadFontsBundle();
-      if (!api) throw new Error('no api');
-      api.onApply = (family, stack) => applyFontToSelection(stack || family);
-      api.getTargets = null;
-      api.open();
+      openFontLibraryForSelection();
     } catch (error) {
       toast(L('مكتبة الخطوط مش راضية تتحمّل — اتأكدي من النت وحاولي تاني', 'The font library would not load — check the connection and try again'), true);
     } finally {
@@ -4346,6 +4596,53 @@ function fontsSetup() {
 // A slant on the selected text or shape, -30 to +30 degrees. It is a normal fabric
 // property, so it is saved with the page and printed in the export like everything else.
 
+// A slider row for the text panel: a label, a range, and the value beside it.
+function textRangeRow(label, value, min, max, step, format, onInput, onCommit) {
+  const wrap = document.createElement('div');
+  wrap.className = 'adj-sliders';
+  const row = document.createElement('label');
+  row.className = 'adj-row';
+  const name = document.createElement('span');
+  name.textContent = label;
+  const input = document.createElement('input');
+  input.type = 'range';
+  input.min = min;
+  input.max = max;
+  input.step = step;
+  input.value = value;
+  const shown = document.createElement('b');
+  shown.className = 'adj-val';
+  shown.textContent = format ? format(value) : value;
+  input.addEventListener('input', () => {
+    shown.textContent = format ? format(input.value) : input.value;
+    onInput(Number(input.value));
+  });
+  input.addEventListener('change', () => onCommit(Number(input.value)));
+  row.append(name, input, shown);
+  wrap.appendChild(row);
+  return wrap;
+}
+
+// The weights a font really has. The library knows them (a variable font declares a
+// range, a single-weight font declares one value); anything else falls back to the faces
+// the browser has loaded. A font with one weight gets no weight slider, so it is never
+// stretched into a fake bold.
+function fontWeightInfo(obj) {
+  const first = String(obj.fontFamily || '').split(',')[0].replace(/['"]/g, '').trim();
+  let weights = [];
+  try {
+    const api = window.GloraFonts;
+    const row = api && api.get ? api.get(first) : null;
+    if (row && Array.isArray(row.weights) && row.weights.length) weights = row.weights.map(Number);
+  } catch (error) { /* library not loaded */ }
+  // No library entry (a font that was not picked from the library): the weight stays as
+  // it is and no slider appears, which is the safe side — nothing is faked.
+  weights = [...new Set(weights.filter((w) => Number.isFinite(w)))].sort((a, b) => a - b);
+  const min = weights.length ? Math.max(100, Math.min(...weights)) : 100;
+  const max = weights.length ? Math.min(900, Math.max(...weights)) : 900;
+  return { weights, min, max };
+}
+
 function skewRow(obj) {
   const wrap = document.createElement('div');
   wrap.className = 'adj-sliders';
@@ -4355,8 +4652,8 @@ function skewRow(obj) {
   name.textContent = L('إمالة', 'Skew');
   const input = document.createElement('input');
   input.type = 'range';
-  input.min = -30;
-  input.max = 30;
+  input.min = -45;
+  input.max = 45;
   input.step = 1;
   input.value = Math.round(obj.skewX || 0);
   const value = document.createElement('b');
@@ -4375,6 +4672,241 @@ function skewRow(obj) {
   row.append(name, input, value);
   wrap.appendChild(row);
   return wrap;
+}
+
+
+// ---------- stickers ----------
+// A sticker is a picture whose background is gone, with a white outline, soft edges and a
+// light shadow — the way the stickers in her books look. Making one from any picture on
+// the page takes one button; the result is kept in a sticker library on the device and
+// shows up in the picture panel under «ستيكراتي», ready for any page of any book.
+
+const STICKER_DB = 'glority-stickers';
+const STICKER_STORE = 'items';
+let stickerDbPromise = null;
+
+function stickerDb() {
+  if (!('indexedDB' in window)) return Promise.resolve(null);
+  if (stickerDbPromise) return stickerDbPromise;
+  stickerDbPromise = new Promise((resolve) => {
+    let req;
+    try { req = indexedDB.open(STICKER_DB, 1); } catch (error) { resolve(null); return; }
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STICKER_STORE)) db.createObjectStore(STICKER_STORE, { keyPath: 'id' });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => resolve(null);
+    req.onblocked = () => resolve(null);
+  });
+  return stickerDbPromise;
+}
+
+async function stickerAll() {
+  const db = await stickerDb();
+  if (!db) return [];
+  return new Promise((resolve) => {
+    const out = [];
+    let tx;
+    try { tx = db.transaction(STICKER_STORE, 'readonly'); } catch (error) { resolve([]); return; }
+    const req = tx.objectStore(STICKER_STORE).openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) { resolve(out); return; }
+      out.push(cursor.value);
+      cursor.continue();
+    };
+    req.onerror = () => resolve(out);
+  });
+}
+
+async function stickerSave(name, dataUrl) {
+  const db = await stickerDb();
+  if (!db) return null;
+  const row = { id: 'st-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6), name: name || 'ستيكر', dataUrl, at: Date.now() };
+  return new Promise((resolve) => {
+    let tx;
+    try { tx = db.transaction(STICKER_STORE, 'readwrite'); } catch (error) { resolve(null); return; }
+    tx.objectStore(STICKER_STORE).put(row);
+    tx.oncomplete = () => resolve(row);
+    tx.onerror = () => resolve(null);
+  });
+}
+
+// A white outline is the silhouette drawn all the way round the picture; the soft edge is
+// the same silhouette blurred; the shadow is the silhouette again, once, behind it.
+function stickerCanvas(source, opts) {
+  const border = Math.max(0, Number(opts.border) || 0);
+  const soft = Math.max(0, Number(opts.soft) || 0);
+  const shadow = Boolean(opts.shadow);
+  const pad = Math.ceil(border + soft + (shadow ? 16 : 0) + 2);
+  const w = source.width;
+  const h = source.height;
+  const out = document.createElement('canvas');
+  out.width = w + pad * 2;
+  out.height = h + pad * 2;
+  const ctx = out.getContext('2d');
+
+  // the silhouette, all white
+  const sil = document.createElement('canvas');
+  sil.width = w;
+  sil.height = h;
+  const sctx = sil.getContext('2d');
+  sctx.drawImage(source, 0, 0);
+  sctx.globalCompositeOperation = 'source-in';
+  sctx.fillStyle = '#ffffff';
+  sctx.fillRect(0, 0, w, h);
+
+  if (shadow) {
+    ctx.save();
+    ctx.shadowColor = 'rgba(30, 20, 60, 0.35)';
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 5;
+    ctx.drawImage(sil, pad, pad);
+    ctx.restore();
+  }
+
+  if (border > 0 || soft > 0) {
+    const radius = Math.max(1, border);
+    const steps = Math.max(16, Math.round(radius * 4));
+    ctx.save();
+    if (soft > 0) ctx.filter = 'blur(' + soft + 'px)';
+    for (let i = 0; i < steps; i += 1) {
+      const a = (i / steps) * Math.PI * 2;
+      ctx.drawImage(sil, pad + Math.cos(a) * radius, pad + Math.sin(a) * radius);
+    }
+    ctx.restore();
+  }
+
+  ctx.drawImage(source, pad, pad);
+  return out;
+}
+
+function stickerDialog(obj) {
+  const source = bgSourceCanvas(obj);
+  if (!source) { toast(L('مقدرتش أقرا الصورة', 'Could not read that picture'), true); return; }
+  const back = document.createElement('div');
+  back.className = 'dialog-backdrop';
+  back.innerHTML = '<div class="dialog bg-dialog">'
+    + '<h2>' + L('اعملي ستيكر', 'Make a sticker') + '</h2>'
+    + '<p class="dialog-sub">' + L('بتتشال الخلفية، ويتحط إطار أبيض وحواف ناعمة وظل خفيف، ويتحفظ في مكتبة الستيكرات.',
+      'The background is removed, a white outline, soft edges and a light shadow go on, and it is kept in the sticker library.') + '</p>'
+    + '<div class="bg-preview"><canvas id="st-prev"></canvas></div>'
+    + '<label class="bg-tol"><span>' + L('سُمك الإطار', 'Outline') + '</span>'
+    + '<input type="range" id="st-border" min="0" max="30" step="1" value="10"><b id="st-border-v">10</b></label>'
+    + '<label class="bg-tol"><span>' + L('نعومة الحواف', 'Soft edges') + '</span>'
+    + '<input type="range" id="st-soft" min="0" max="6" step="0.5" value="1.5"><b id="st-soft-v">1.5</b></label>'
+    + '<label class="bg-tol"><span>' + L('ظل خفيف', 'Soft shadow') + '</span>'
+    + '<input type="checkbox" id="st-shadow" checked></label>'
+    + '<div class="dialog-actions">'
+    + '<button class="btn btn-ghost" id="st-cancel">' + L('إلغاء', 'Cancel') + '</button>'
+    + '<button class="btn btn-primary" id="st-go">' + L('اعملي الستيكر', 'Make it') + '</button>'
+    + '</div></div>';
+  document.body.appendChild(back);
+  const prev = back.querySelector('#st-prev');
+  const border = back.querySelector('#st-border');
+  const soft = back.querySelector('#st-soft');
+  const shadow = back.querySelector('#st-shadow');
+  const borderV = back.querySelector('#st-border-v');
+  const softV = back.querySelector('#st-soft-v');
+  const pctx = prev.getContext('2d');
+  // The preview works on a small copy so the sliders answer at once.
+  const small = document.createElement('canvas');
+  const shrink = Math.min(1, 260 / Math.max(source.width, source.height));
+  small.width = Math.max(1, Math.round(source.width * shrink));
+  small.height = Math.max(1, Math.round(source.height * shrink));
+  small.getContext('2d').drawImage(source, 0, 0, small.width, small.height);
+  const draw = () => {
+    borderV.textContent = border.value;
+    softV.textContent = soft.value;
+    const scale = small.width / source.width;
+    const made = stickerCanvas(small, {
+      border: Number(border.value) * scale,
+      soft: Number(soft.value) * scale,
+      shadow: shadow.checked,
+    });
+    prev.width = made.width;
+    prev.height = made.height;
+    pctx.clearRect(0, 0, made.width, made.height);
+    pctx.drawImage(made, 0, 0);
+  };
+  [border, soft].forEach((input) => input.addEventListener('input', draw));
+  shadow.addEventListener('change', draw);
+  draw();
+  const close = () => back.remove();
+  back.querySelector('#st-cancel').addEventListener('click', close);
+  back.addEventListener('click', (event) => { if (event.target === back) close(); });
+  back.querySelector('#st-go').addEventListener('click', async () => {
+    const made = stickerCanvas(source, { border: Number(border.value), soft: Number(soft.value), shadow: shadow.checked });
+    const dataUrl = made.toDataURL('image/png');
+    const name = 'ستيكر ' + new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+    await stickerSave(name, dataUrl);
+    picLib.covers = null; // so the new sticker shows in the panel next time it opens
+    close();
+    // it lands on the page straight away, and in the library for later
+    const boxW = obj.width * obj.scaleX;
+    const img = new Image();
+    img.onload = () => {
+      const scale = boxW / made.width;
+      const sticker = new fabric.Image(img, {
+        left: (obj.left || 0) + 20,
+        top: (obj.top || 0) + 20,
+        scaleX: scale,
+        scaleY: scale,
+        name,
+      });
+      canvas.add(sticker);
+      canvas.setActiveObject(sticker);
+      canvas.requestRenderAll();
+      pushHistory();
+      scheduleSave();
+      toast(L('الستيكر اتحفظ في مكتبة الستيكرات', 'The sticker is in the sticker library'));
+    };
+    img.src = dataUrl;
+  });
+}
+
+// ---------- ready-made stickers ----------
+// The little marks her books are full of: stars, ticks, faces, badges with «ممتاز» and
+// «أحسنت». They are drawn as SVG, so they stay sharp at any size and cost nothing to keep.
+const READY_STICKERS = [
+  ['نجمة', '<path d="M50 6l12 28 30 3-23 20 7 30-26-15-26 15 7-30L8 37l30-3z" fill="#f6c445" stroke="#fff" stroke-width="6" stroke-linejoin="round"/>'],
+  ['قلب', '<path d="M50 88C22 66 10 50 10 34a20 20 0 0 1 40-8 20 20 0 0 1 40 8c0 16-12 32-40 54z" fill="#e35d6a" stroke="#fff" stroke-width="6" stroke-linejoin="round"/>'],
+  ['صح', '<path d="M18 52l22 22 42-46" fill="none" stroke="#3aa66b" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/><path d="M18 52l22 22 42-46" fill="none" stroke="#fff" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" opacity="0.001"/>'],
+  ['غلط', '<path d="M26 26l48 48M74 26L26 74" fill="none" stroke="#d9534f" stroke-width="14" stroke-linecap="round"/>'],
+  ['وجه مبتسم', '<circle cx="50" cy="50" r="40" fill="#ffd166" stroke="#fff" stroke-width="6"/><circle cx="36" cy="42" r="5" fill="#3a2f1a"/><circle cx="64" cy="42" r="5" fill="#3a2f1a"/><path d="M32 62c6 9 30 9 36 0" fill="none" stroke="#3a2f1a" stroke-width="5" stroke-linecap="round"/>'],
+  ['ممتاز', '<rect x="6" y="26" width="88" height="48" rx="24" fill="#7c5cbf" stroke="#fff" stroke-width="5"/><text x="50" y="59" text-anchor="middle" font-family="Cairo, sans-serif" font-size="24" font-weight="800" fill="#fff">ممتاز</text>'],
+  ['أحسنت', '<rect x="6" y="26" width="88" height="48" rx="24" fill="#3aa66b" stroke="#fff" stroke-width="5"/><text x="50" y="59" text-anchor="middle" font-family="Cairo, sans-serif" font-size="24" font-weight="800" fill="#fff">أحسنت</text>'],
+  ['معلومة', '<circle cx="50" cy="50" r="40" fill="#4a90d9" stroke="#fff" stroke-width="6"/><text x="50" y="66" text-anchor="middle" font-family="Cairo, sans-serif" font-size="44" font-weight="800" fill="#fff">i</text>'],
+  ['تحذير', '<path d="M50 8l44 78H6z" fill="#f0a500" stroke="#fff" stroke-width="6" stroke-linejoin="round"/><text x="50" y="72" text-anchor="middle" font-family="Cairo, sans-serif" font-size="34" font-weight="800" fill="#fff">!</text>'],
+  ['لمبة', '<circle cx="50" cy="40" r="26" fill="#ffd166" stroke="#fff" stroke-width="6"/><rect x="40" y="64" width="20" height="12" rx="4" fill="#9a8c6a" stroke="#fff" stroke-width="4"/><rect x="42" y="76" width="16" height="8" rx="4" fill="#9a8c6a" stroke="#fff" stroke-width="4"/>'],
+  ['كتاب', '<path d="M16 18h30a12 12 0 0 1 12 12v54H28a12 12 0 0 0-12 12z" fill="#7c5cbf" stroke="#fff" stroke-width="5" stroke-linejoin="round"/><path d="M84 18H54a12 12 0 0 0-12 12v54h30a12 12 0 0 1 12 12z" fill="#5b3fa3" stroke="#fff" stroke-width="5" stroke-linejoin="round"/>'],
+  ['قلم', '<path d="M18 82l10-26 40-40 16 16-40 40z" fill="#f0a500" stroke="#fff" stroke-width="5" stroke-linejoin="round"/><path d="M18 82l10-26 10 10z" fill="#3a2f1a"/>'],
+  ['ميدالية', '<circle cx="50" cy="58" r="26" fill="#f6c445" stroke="#fff" stroke-width="6"/><path d="M34 10l16 26 16-26" fill="none" stroke="#e35d6a" stroke-width="8"/><text x="50" y="68" text-anchor="middle" font-family="Cairo, sans-serif" font-size="24" font-weight="800" fill="#7a5b00">1</text>'],
+  ['تاج', '<path d="M12 74l6-44 22 20 10-30 10 30 22-20 6 44z" fill="#f6c445" stroke="#fff" stroke-width="6" stroke-linejoin="round"/>'],
+  ['سهم', '<path d="M14 50h58M52 28l24 22-24 22" fill="none" stroke="#7c5cbf" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>'],
+  ['سحابة', '<path d="M28 74a18 18 0 0 1 0-36 22 22 0 0 1 42-8 16 16 0 0 1 2 44z" fill="#cfe3ff" stroke="#fff" stroke-width="6" stroke-linejoin="round"/>'],
+  ['شمس', '<circle cx="50" cy="50" r="22" fill="#ffd166" stroke="#fff" stroke-width="6"/><g stroke="#ffd166" stroke-width="7" stroke-linecap="round"><path d="M50 8v12M50 80v12M8 50h12M80 50h12M20 20l9 9M71 71l9 9M80 20l-9 9M29 71l-9 9"/></g>'],
+  ['نجمة صغيرة', '<path d="M50 12l10 24 26 2-20 17 6 26-22-13-22 13 6-26-20-17 26-2z" fill="#7c5cbf" stroke="#fff" stroke-width="6" stroke-linejoin="round"/>'],
+];
+
+function readyStickerUrl(svgBody) {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="300" height="300">' + svgBody + '</svg>';
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
+
+// The picture panel shows the stickers next to the pictures: «ستيكراتي» for the ones she
+// made, «ستيكرات جاهزة» for the set above. Both behave like a picture cell.
+async function stickerEntries() {
+  const out = [];
+  READY_STICKERS.forEach(([name, body], i) => {
+    out.push({ id: 'ready-' + i, title: 'ستيكرات جاهزة · ستيكر · ' + name, local: readyStickerUrl(body) });
+  });
+  const mine = await stickerAll();
+  mine.forEach((row) => {
+    out.push({ id: row.id, title: 'ستيكراتي · ستيكر · ' + (row.name || 'ستيكر'), local: row.dataUrl });
+  });
+  return out;
 }
 
 // ---------- compact chrome: a foldable top bar, an icon-only page bar and a picture
@@ -4560,6 +5092,7 @@ async function init() {
   });
   window.__canvas = canvas;
   bindCanvasEvents();
+  bind3dDblClick();
   setTool('select');
 
   pages = await getPageList(projectId);
@@ -4850,7 +5383,7 @@ async function loadPicList(force) {
   if (picLib.covers && !force) { renderPicGrid(); return; }
   const saved = picListSaved();
   if (saved && saved.fresh && !force) {
-    picLib.covers = saved.covers;
+    picLib.covers = saved.covers.concat(await stickerEntries());
     picLib.fromCache = true;
     renderPicGrid();
     return;
@@ -4868,9 +5401,9 @@ async function loadPicList(force) {
       picLib.blobs.clear();
       picLib.broken.clear();
     }
-    picLib.covers = data.covers || [];
+    picLib.covers = (data.covers || []).concat(await stickerEntries());
     picLib.fromCache = false;
-    picListSave(picLib.covers);
+    picListSave(picLib.covers.filter((c) => !c.local));
     renderPicGrid();
   } catch (error) {
     // A list already saved on this device keeps the library usable when the day's
@@ -5049,6 +5582,14 @@ function picSweepBroken() {
 }
 
 async function fetchPicBlob(cv) {
+  // a sticker carries its own bytes; there is nothing to ask the server for
+  if (cv && cv.local) {
+    const found = picLib.blobs.get(cv.id);
+    if (found) return found.blob;
+    const blob = await (await fetch(cv.local)).blob();
+    picLib.blobs.set(cv.id, { blob, url: cv.local, width: 0, height: 0, type: blob.type });
+    return blob;
+  }
   const cached = picLib.blobs.get(cv.id);
   if (cached) return cached.blob;
   const local = await picCacheGet(cv.id);
