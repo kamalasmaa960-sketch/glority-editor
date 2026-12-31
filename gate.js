@@ -224,6 +224,15 @@ function token() {
   return localStorage.getItem(TOKEN_KEY) || '';
 }
 
+// بعد تسجيل الدخول: الرجوع للقسم اللي كانت قاصده (?next=/editor) بدل الصفحة الرئيسية.
+function nextTarget() {
+  try {
+    const n = new URLSearchParams(location.search).get('next');
+    if (!n || n.charAt(0) !== '/' || n.charAt(1) === '/' || n.indexOf(':') >= 0) return '';
+    return n.slice(0, 300);
+  } catch (e) { return ''; }
+}
+
 function deviceId() {
   try {
     let id = localStorage.getItem('gl_dev');
@@ -423,6 +432,9 @@ function showAuth(mode, message) {
       saveCache(res.me, res.email);
       if (mode === 'signup' && res.sent === false) sessionStorage.setItem('gl_note', res.sendError || 'مقدرناش نبعت الكود. اضغطي إعادة الإرسال');
       if (!localStorage.getItem('gl_legacy_owner')) localStorage.setItem('gl_legacy_owner', String(res.email || email).toLowerCase());
+      // لو جاية من قسم معيّن، نرجّعها لنفس القسم بعد الدخول
+      const nx = nextTarget();
+      if (nx) { location.href = nx; return; }
       // reload so the page opens this account's own local data
       location.reload();
       return;
@@ -859,8 +871,13 @@ async function showCtlLink() {
 showCtlLink();
 if (!token()) {
   showGate(el('<div class="es-card"><p>جاري التحقق...</p></div>'));
-  showAuth('login');
+  var wantSignup = '';
+  try { wantSignup = new URLSearchParams(location.search).get('auth') || ''; } catch (e) { wantSignup = ''; }
+  showAuth(wantSignup === 'signup' ? 'signup' : 'login');
 } else {
+  // مسجلة دخول وجاية من قسم: تدخل على القسم على طول
+  const nx0 = nextTarget();
+  if (nx0) location.replace(nx0);
   // A saved, still-valid subscription opens the app immediately; the server check runs
   // behind it, so a slow request can no longer leave the user on a blank page.
   const cached = readCache();

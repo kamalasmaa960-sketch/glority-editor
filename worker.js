@@ -186,6 +186,90 @@ async function publicInfo(env) {
   return { methods: methods.results, contacts: contacts.results, plans: plans.results, showControl: await showControlLink(env) };
 }
 
+// ---------- الصفحة الرئيسية: كل حاجة فيها بتتغيّر من تاب «الصفحة الرئيسية» في الكنترول ----------
+// القيم اللي تحت هي الافتراضي بس. أي تعديل من الكنترول بيتحفظ في جدول site_settings
+// وبيغلب الافتراضي، ومفيش أي رقم أو رأي مكتوب في الكود على إنه حقيقي.
+const HOME_DEFAULTS = {
+  siteName: 'Glority Editor',
+  brandSub: 'EDITOR',
+  tagline: 'منصة إبداعية متكاملة لتصميم الكتب والمذكرات والأغلفة والإعلانات والمطبوعات، بأدوات احترافية وتقنيات ذكاء اصطناعي وتجربة تصميم متطورة.',
+  logo: 'logo.png',
+  colors: { brand: '#82138C', shine: '#C108DF', royal: '#3B0263', deep: '#12021F', gold: '#ECC02C' },
+  hero: {
+    title: 'مساحتك الإبداعية',
+    titleSpan: 'لتصميم بلا حدود',
+    lead: 'منصة إبداعية متكاملة لتصميم الكتب والمذكرات والأغلفة والإعلانات والمطبوعات، بأدوات احترافية وتقنيات ذكاء اصطناعي وتجربة تصميم متطورة.',
+    image: 'art.png',
+    btn1: 'ابدأ التصميم الآن',
+    btn2: 'الدخول إلى المحرر',
+    btn3: 'إنشاء حساب جديد',
+  },
+  sections: { nav: true, hero: true, cards: true, ai: true, reviews: true, subscribe: true, footer: true, rail: true },
+  cards: [
+    { on: true, title: 'الخصومات والعروض', text: 'عروض حصرية لفترة محدودة', link: 'plans' },
+    { on: true, title: 'آراء عملائنا', text: 'ثقتكم سر نجاحنا', link: 'reviews' },
+    { on: true, title: 'أدوات التصميم بالذكاء الاصطناعي', text: 'أفكار إبداعية في ثوان', link: 'ai' },
+    { on: true, title: 'معرض التصميمات', text: 'أعمالنا المميزة بين يديك', link: 'editor' },
+  ],
+  ai: {
+    title: 'ذكاء اصطناعي',
+    titleSpan: 'يطلق إبداعك',
+    lead: 'كل أداة بتفتح على وظيفتها الحقيقية جوه المحرر — وبعد تسجيل الدخول بترجعك لنفس الأداة اللي اخترتيها.',
+    tools: [
+      { on: true, title: 'تصميم أغلفة الكتب', sub: 'مكتبة الأغلفة الجاهزة جوه المحرر', link: 'editor' },
+      { on: true, title: 'تصميم صفحات الكتب والمذكرات', sub: 'صفحات بمقاسات جاهزة وترقيم تلقائي', link: 'editor' },
+      { on: true, title: 'إنشاء الصور والعناصر', sub: 'توليد صور بالذكاء الاصطناعي ومكتبة صور وأشكال 3D', link: 'editor' },
+      { on: true, title: 'الإعلانات والبوسترات', sub: 'تصميم جديد بمقاسات السوشيال والطباعة', link: 'editor' },
+      { on: true, title: 'تنسيقات الألوان والخطوط', sub: 'كل خطوط جوجل وتدرجات الألوان', link: 'editor' },
+      { on: true, title: 'تنسيق النصوص', sub: 'تباعد وتشكيل وظلال وتفريغ', link: 'editor' },
+      { on: true, title: 'أفكار وتصميمات إبداعية', sub: 'اقتراح أفكار وتخطيط للصفحة بالذكاء الاصطناعي', link: 'chat' },
+    ],
+  },
+  reviews: { title: 'ثقتكم', titleSpan: 'سر نجاحنا' },
+  subscribe: { title: 'انضم الآن واستمتع بمزايا حصرية!', text: 'جرّب المحرر مجانًا، وابدأ أول تصميم في دقايق.', btn: 'إنشاء حساب' },
+  offers: { title: 'الخصومات والعروض', sub: 'باقات الاشتراك الحالية — نفس الباقات اللي في الموقع.' },
+  links: { whatsapp: '201040621695', phone: '01040621695', facebook: '', instagram: '', tiktok: '', youtube: '', telegram: '', email: '' },
+  designer: { nameAr: 'أسماء كمال الحامدي', nameEn: 'Asmaa Kamal Al-Hamidi', phone: '01040621695' },
+};
+
+// بتمشي على شكل الافتراضي وبتاخد بس اللي شبهه: نص قصير، بولين، أو نفس عدد عناصر المصفوفة.
+// أي مفتاح مش في الافتراضي بيتشال، فأي حاجة غريبة مش بتتخزن ولا بتوصل للصفحة.
+function homeClean(def, val) {
+  if (Array.isArray(def)) {
+    if (!Array.isArray(val)) return def;
+    return def.map((d, i) => homeClean(d, val[i]));
+  }
+  if (def && typeof def === 'object') {
+    const out = {};
+    Object.keys(def).forEach((k) => { out[k] = homeClean(def[k], val && typeof val === 'object' ? val[k] : undefined); });
+    return out;
+  }
+  if (typeof def === 'boolean') return val === undefined || val === null ? def : !!val;
+  if (typeof def === 'string') {
+    if (typeof val !== 'string') return def;
+    return val.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 700);
+  }
+  return def;
+}
+
+async function getHomeSettings(env) {
+  let stored = {};
+  try {
+    const row = await env.DB.prepare("SELECT value FROM site_settings WHERE key = 'home'").first();
+    if (row && row.value) stored = JSON.parse(row.value) || {};
+  } catch (e) { stored = {}; }
+  return homeClean(HOME_DEFAULTS, stored);
+}
+
+async function getReviews(env, onlyVisible) {
+  try {
+    const sql = 'SELECT id, name, text, stars, visible, created_at FROM reviews'
+      + (onlyVisible ? ' WHERE visible = 1' : '') + ' ORDER BY id DESC LIMIT 60';
+    const rows = await env.DB.prepare(sql).all();
+    return rows.results || [];
+  } catch (e) { return []; }
+}
+
 function validEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) && email.length <= 120;
 }
@@ -690,6 +774,24 @@ async function handleUser(env, request, path, ip) {
     return json(Object.assign({ ok: true }, await publicInfo(env)));
   }
 
+  if (path === '/api/home' && method === 'GET') {
+    const settings = await getHomeSettings(env);
+    const pub = await publicInfo(env);
+    return json(Object.assign({ ok: true, settings, reviews: await getReviews(env, true) }, pub));
+  }
+
+  const homeImg = path.match(/^\/api\/home-image\/([a-z0-9]{16,64})$/);
+  if (homeImg && method === 'GET') {
+    let row = null;
+    try {
+      row = await env.DB.prepare('SELECT mime, bytes FROM home_images WHERE token = ?').bind(homeImg[1]).first();
+    } catch (e) { return fail(503, 'no_sql', 'شغّلي ملف glority-sql-9 في D1 عشان صور الصفحة الرئيسية تشتغل'); }
+    if (!row) return fail(404, 'none', 'الصورة مش موجودة');
+    const raw = toBytes(row.bytes);
+    if (!raw.byteLength) return fail(500, 'empty', 'الصورة محفوظة من غير بيانات');
+    return new Response(raw, { headers: { 'content-type': row.mime || 'image/webp', 'cache-control': 'public, max-age=86400' } });
+  }
+
   if (path === '/api/signup' && method === 'POST') {
     const data = await body(request);
     const email = clean(data.email, 120).toLowerCase();
@@ -1124,6 +1226,67 @@ async function handleAdmin(env, request, path, ip) {
     return json({ ok: true });
   }
 
+  if (path === '/api/admin/home' && method === 'GET') {
+    return json({ ok: true, settings: await getHomeSettings(env), reviews: await getReviews(env, false) });
+  }
+
+  if (path === '/api/admin/home' && method === 'POST') {
+    const data = await body(request);
+    if (!data || typeof data.settings !== 'object' || !data.settings) return fail(400, 'bad', 'مفيش بيانات تتحفظ');
+    const merged = homeClean(HOME_DEFAULTS, data.settings);
+    const text = JSON.stringify(merged);
+    if (text.length > 60000) return fail(413, 'big', 'الإعدادات كبيرة أوي');
+    await env.DB.prepare(
+      "INSERT INTO site_settings (key, value, updated_at) VALUES ('home', ?, ?) "
+      + 'ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+    ).bind(text, Date.now()).run();
+    return json({ ok: true, settings: merged });
+  }
+
+  // صورة من جهازها (لوجو أو صورة الهيرو) — بتتحفظ في D1 وبتتقدّم برابط مش سهل يتخمّن
+  if (path === '/api/admin/home-upload' && method === 'POST') {
+    const data = await body(request);
+    const mime = String(data.type || '').toLowerCase();
+    if (!/^image\/(png|jpeg|jpg|webp)$/.test(mime)) return fail(400, 'bad_type', 'الملف لازم يكون صورة (png أو jpg أو webp)');
+    const b64 = String(data.data || '');
+    if (!b64) return fail(400, 'bad_file', 'مفيش صورة');
+    let bytes;
+    try { bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)); } catch (e) { return fail(400, 'bad_file', 'الصورة مش مقروءة'); }
+    if (!bytes.byteLength) return fail(400, 'bad_file', 'الصورة وصلت فاضية — ارفعيها تاني');
+    if (bytes.byteLength > 1900000) return fail(413, 'big', 'الصورة كبيرة على قاعدة البيانات (الحد ٢ ميجا) — صغّريها الأول');
+    const token = hex(crypto.getRandomValues(new Uint8Array(16)));
+    try {
+      await env.DB.prepare('INSERT INTO home_images (token, name, mime, bytes, created_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(token, clean(data.name, 120) || 'image', mime, bytes, Date.now()).run();
+    } catch (e) {
+      return fail(503, 'no_sql', 'الصورة مش اتحفظت: شغّلي ملف glority-sql-9 في D1');
+    }
+    return json({ ok: true, url: 'local:' + token, bytes: bytes.byteLength });
+  }
+
+  m = path.match(/^\/api\/admin\/reviews(?:\/(\d+)(?:\/(delete))?)?$/);
+  if (m && method === 'POST') {
+    const data = await body(request);
+    const stars = Math.max(1, Math.min(5, parseInt(data.stars, 10) || 5));
+    if (m[2] && m[3] === 'delete') {
+      await db.prepare('DELETE FROM reviews WHERE id = ?').bind(parseInt(m[2], 10)).run();
+      return json({ ok: true });
+    }
+    const name = clean(data.name, 80);
+    const text = clean(data.text, 1200);
+    if (!name) return fail(400, 'bad_name', 'اكتبي اسم صاحب الرأي');
+    if (!text) return fail(400, 'bad_text', 'اكتبي نص الرأي');
+    const visible = data.visible === 0 || data.visible === false ? 0 : 1;
+    if (m[2]) {
+      await db.prepare('UPDATE reviews SET name = ?, text = ?, stars = ?, visible = ? WHERE id = ?')
+        .bind(name, text, stars, visible, parseInt(m[2], 10)).run();
+    } else {
+      await db.prepare('INSERT INTO reviews (name, text, stars, visible, created_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(name, text, stars, visible, Date.now()).run();
+    }
+    return json({ ok: true });
+  }
+
   const tables = {
     methods: { table: 'payment_methods', fields: { name: 80, number: 120, note: 300 } },
     contacts: { table: 'contact_numbers', fields: { label: 80, number: 60 } },
@@ -1234,6 +1397,7 @@ export default {
     } catch (e) {
       const msg = String((e && e.message) || e);
       if (/no such (table|column)/i.test(msg)) {
+        if (/site_settings|home_images|reviews/i.test(msg + path)) return fail(500, 'need_sql', 'الصفحة الرئيسية محتاجة تشغيل ملف glority-sql-9 في D1 (Console). شغليه وجربي تاني');
         if (/messag|broadcast/i.test(path + msg)) return fail(500, 'need_sql', 'الرسائل محتاجة تشغيل ملف glority-sql-4 في D1 (Console). شغليه وجربي تاني');
         return fail(500, 'need_sql', 'قاعدة البيانات محتاجة تحديث. شغلي ملفات glority-sql-4 ثم 5 ثم 6 في D1 (Console)');
       }

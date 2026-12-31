@@ -19,7 +19,7 @@ function brandColor(name, fallback) {
     return value || fallback;
   } catch (error) { return fallback; }
 }
-const PERSIST_PROPS = ['name', 'locked', '_forceLtr', '_nodes', '_closed', '_penPath', '_adj', '_assetId', '_origAsset', '_latex', '_table', '_chart', 'link', '_icon', '_frameCut', '_style', '_heading', '_toc', '_master', '_wrap', '_wrapOrig', '_3d', '_chem', '_wordGap', '_printArea', '_productShape'];
+const PERSIST_PROPS = ['name', 'locked', '_forceLtr', '_nodes', '_closed', '_penPath', '_cutSrc', '_adj', '_assetId', '_origAsset', '_latex', '_table', '_chart', 'link', '_icon', '_frameCut', '_style', '_heading', '_toc', '_master', '_wrap', '_wrapOrig', '_3d', '_chem', '_wordGap', '_printArea', '_productShape'];
 const MM = 96 / 25.4;
 
 const projectId = new URLSearchParams(location.search).get('project');
@@ -302,11 +302,11 @@ function toast(message, isError) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
 }
 
-// A phone picture is 12 megapixels: 48 MB of pixels held for as long as the page is open,
-// and a tablet cannot keep a page full of them. Anything with a side longer than this is
-// scaled down once, on the way in. Nothing smaller is ever touched, and a PNG stays a PNG
-// so a transparent picture is never flattened onto a white box.
-const MAX_IMAGE_SIDE = 2000;
+// A picture is kept at the resolution it arrived in. Downscaling it on the way in threw away
+// the pixels a print needs: a photo capped at 2000 px can never fill an A4 page at 300 dpi,
+// which is 2480 x 3508. The limit below only exists to stop a browser-killing file (a
+// 100-megapixel scan) from taking the page down with it, and it sits far above any phone photo.
+const MAX_IMAGE_SIDE = 8000;
 let capNoticeShown = false;
 function capImageSize(dataUrl) {
   return new Promise((resolve) => {
@@ -1172,10 +1172,10 @@ function setTool(next) {
 document.querySelectorAll('.editor-toolbar .tool').forEach((btn) => {
   btn.addEventListener('click', () => {
     const name = btn.dataset.tool;
-    if (name === 'text') { togglePop('#pop-text', btn); return; }
-    if (name === 'shapes') { togglePop('#pop-shapes', btn); return; }
+    if (name === 'text') { floatToggle('pop-text', btn); return; }
+    if (name === 'shapes') { floatToggle('pop-shapes', btn); return; }
     if (name === 'image') { $('#img-input').click(); return; }
-    if (name === 'insert') { togglePop('#pop-insert', btn); return; }
+    if (name === 'insert') { floatToggle('pop-insert', btn); return; }
     setTool(name);
   });
 });
@@ -1741,7 +1741,8 @@ $('#img-input').addEventListener('change', async () => {
   const dataUrl = capped.url;
   if (capped.scaled && !capNoticeShown) {
     capNoticeShown = true;
-    toast(L('الصورة اتظبطت على ' + MAX_IMAGE_SIDE + ' بكسل عشان المحرر يفضل سريع', 'Picture scaled to ' + MAX_IMAGE_SIDE + ' px to keep the editor fast'));
+    toast(L('الصورة كبيرة جدًا (' + capped.from + ' بكسل) فاتقصّت لـ ' + MAX_IMAGE_SIDE + ' بكسل عشان المتصفح مايقفش',
+      'That picture is huge (' + capped.from + ' px) so it was capped at ' + MAX_IMAGE_SIDE + ' px to keep the browser alive'));
   }
   fabric.Image.fromURL(dataUrl, (img) => {
     const { w, h } = pagePx();
@@ -3198,12 +3199,15 @@ function printQualityField() {
   const field = document.createElement('div');
   field.className = 'field';
   field.id = 'ex-print-field';
-  field.innerHTML = '<label>جودة الطباعة</label>'
+  // The page is laid out at 96 dpi, so the multiplier is chosen to land on a real print
+  // resolution: 300/96 = 3.125 gives exactly 300 dpi for the page size.
+  field.innerHTML = '<label>جودة التصدير</label>'
     + '<select id="ex-print">'
-    + '<option value="2">عادية — للشاشة والواتساب</option>'
-    + '<option value="3">طباعة — ٣ أضعاف الدقة</option>'
-    + '<option value="4">طباعة عالية — ٤ أضعاف الدقة</option>'
-    + '</select>';
+    + '<option value="2">عادية، للشاشة (١٩٢ dpi)</option>'
+    + '<option value="3.125" selected>طباعة (٣٠٠ dpi)</option>'
+    + '<option value="4.167">طباعة عالية (٤٠٠ dpi)</option>'
+    + '</select>'
+    + '<small id="ex-print-hint" style="display:block;font-size:11px;color:#6b5b8f;margin-top:4px"></small>';
   const actions = dialog.querySelector('.dialog-actions');
   if (actions) dialog.insertBefore(field, actions); else dialog.appendChild(field);
 }
@@ -5210,6 +5214,8 @@ function bookPreviewButton() {
   exportBtn.parentNode.insertBefore(btn, exportBtn);
 }
 bookPreviewButton();
+guidesRail();
+floatMenuSetup();
 
 
 $('#ex-go').addEventListener('click', async () => {
@@ -5526,7 +5532,10 @@ installApiCache();
 // A photo with a busy background is what the AI button next to it is for.
 
 const BG_MAX_PX = 2000;
-const BG_TOLERANCE_DEFAULT = 22;
+const BG_TOLERANCE_DEFAULT = 10;
+// A product on a white background is mostly background, so the guard has to sit well above
+// that; it is only there to stop a pass that would leave nothing behind at all.
+const BG_MAX_SHARE = 0.92;
 
 function bgDistance(r, g, b, ref) {
   const dr = r - (ref >> 16);
@@ -5538,7 +5547,7 @@ function bgDistance(r, g, b, ref) {
 // Every edge pixel is a seed. Each seed carries its own colour, so a picture with two
 // background colours (a white top, a grey bottom) is cleared as two regions and neither
 // one spreads into the other.
-function bgClearEdges(imageData, width, height, tolerance) {
+function bgClearEdges(imageData, width, height, tolerance, maxShare) {
   const data = imageData.data;
   const total = width * height;
   const threshold = Math.max(1, Math.round(Number(tolerance) * 1.6));
@@ -5566,7 +5575,10 @@ function bgClearEdges(imageData, width, height, tolerance) {
     push(y * width + width - 1, refOf(y * width + width - 1));
   }
   let cleared = 0;
+  const cap = Math.floor(total * (typeof maxShare === 'number' ? maxShare : BG_MAX_SHARE));
+  let aborted = false;
   while (top > 0) {
+    if (cleared > cap) { aborted = true; break; }
     top -= 1;
     const index = stackAt[top];
     const ref = stackRef[top];
@@ -5583,7 +5595,26 @@ function bgClearEdges(imageData, width, height, tolerance) {
     if (y > 0) push(index - width, ref);
     if (y < height - 1) push(index + width, ref);
   }
-  return cleared;
+  if (aborted) {
+    // Undo: the caller must not get half a picture. The alpha is put back from the red channel,
+    // which the flood never touches.
+    for (let i = 3; i < data.length; i += 4) data[i] = 255;
+    return { cleared: 0, aborted: true };
+  }
+  // A soft edge: a cleared pixel that touches a kept one keeps half its alpha, so the cut
+  // does not show a staircase on a print.
+  for (let y = 1; y < height - 1; y += 1) {
+    for (let x = 1; x < width - 1; x += 1) {
+      const i = (y * width + x) * 4;
+      if (data[i + 3] !== 0) continue;
+      const right = data[i + 4 + 3];
+      const left = data[i - 4 + 3];
+      const down = data[i + width * 4 + 3];
+      const up = data[i - width * 4 + 3];
+      if (right === 255 || left === 255 || down === 255 || up === 255) data[i + 3] = 130;
+    }
+  }
+  return { cleared, aborted: false };
 }
 
 // The pixels on screen, at a size a browser can chew through without a wait.
@@ -5614,9 +5645,291 @@ function bgClearCanvas(source, tolerance) {
   } catch (error) {
     return { canvas: null, cleared: 0, tainted: true };
   }
-  const cleared = bgClearEdges(image, canvas.width, canvas.height, tolerance);
+  const verdict = bgClearEdges(image, canvas.width, canvas.height, tolerance, BG_MAX_SHARE);
   ctx.putImageData(image, 0, 0);
-  return { canvas, cleared, tainted: false };
+  return { canvas: verdict.aborted ? null : canvas, cleared: verdict.cleared, aborted: verdict.aborted, tainted: false };
+}
+
+// A photograph is not a flat background: its border holds many different colours. Saying so
+// points her at the model pass instead of letting the colour key tear the picture.
+function bgLooksLikePhoto(canvas) {
+  try {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const w = canvas.width;
+    const h = canvas.height;
+    const d = ctx.getImageData(0, 0, w, h).data;
+    const at = (x, y) => { const i = (y * w + x) * 4; return [d[i], d[i + 1], d[i + 2]]; };
+    const ref = at(0, 0);
+    const far = (x, y) => {
+      const c = at(x, y);
+      return Math.hypot(c[0] - ref[0], c[1] - ref[1], c[2] - ref[2]) > 45;
+    };
+    const stepX = Math.max(1, Math.floor(w / 60));
+    const stepY = Math.max(1, Math.floor(h / 60));
+    let n = 0;
+    let spread = 0;
+    for (let x = 0; x < w; x += stepX) {
+      n += 2;
+      if (far(x, 0)) spread += 1;
+      if (far(x, h - 1)) spread += 1;
+    }
+    for (let y = 0; y < h; y += stepY) {
+      n += 2;
+      if (far(0, y)) spread += 1;
+      if (far(w - 1, y)) spread += 1;
+    }
+    return n > 0 && spread / n > 0.2;
+  } catch (error) {
+    return false;
+  }
+}
+
+
+// ---------- picture resolution: work on the original, not on the screen copy ----------
+// Everything that changes pixels (the colour key, the model mask, a new background) is done
+// on a copy big enough to work with, then applied to the picture at its own resolution. The
+// picture that lands on the page keeps every pixel it arrived with.
+function loadImg(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('picture would not load'));
+    img.src = url;
+  });
+}
+
+function bgFullCanvas(obj) {
+  const element = obj && (obj._element || (obj.getElement && obj.getElement()));
+  if (!element) return null;
+  const w = element.naturalWidth || element.width;
+  const h = element.naturalHeight || element.height;
+  if (!w || !h) return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(element, 0, 0, w, h);
+  return canvas;
+}
+
+// The mask is drawn at working size; the picture underneath is the full one.
+function composeCut(full, mask) {
+  if (!full) return null;
+  const out = document.createElement('canvas');
+  out.width = full.width;
+  out.height = full.height;
+  const ctx = out.getContext('2d');
+  ctx.drawImage(full, 0, 0);
+  ctx.globalCompositeOperation = 'destination-in';
+  ctx.drawImage(mask, 0, 0, out.width, out.height);
+  ctx.globalCompositeOperation = 'source-over';
+  return out;
+}
+
+function storeCutSource(obj, dataUrl) {
+  const id = queueAsset(dataUrl);
+  obj._cutSrc = assetRef(id);
+  return obj._cutSrc;
+}
+
+async function cutSourceUrl(obj) {
+  const src = obj && obj._cutSrc;
+  if (!src) return null;
+  const id = assetIdOf(src);
+  if (id) return await assetUrl(id);
+  return src;
+}
+
+// Puts a cut picture on the page at the size the object already had.
+async function applyCutResult(obj, dataUrl, options) {
+  const boxW = obj.width * obj.scaleX;
+  const boxH = obj.height * obj.scaleY;
+  const img = await loadImg(dataUrl);
+  replaceImagePixels(obj, img, dataUrl);
+  obj.set({ scaleX: boxW / obj.width, scaleY: boxH / obj.height });
+  obj.setCoords();
+  canvas.requestRenderAll();
+  pushHistory();
+  scheduleSave();
+  syncProps();
+  if (options && options.isCut) storeCutSource(obj, dataUrl);
+}
+
+// ---------- a new background behind the cut ----------
+function backgroundPaint(ctx, width, height, spec) {
+  if (spec.kind === 'color') {
+    ctx.fillStyle = spec.color;
+    ctx.fillRect(0, 0, width, height);
+    return;
+  }
+  if (spec.kind === 'gradient') {
+    const a = ((Number(spec.angle) || 0) * Math.PI) / 180;
+    const r = Math.hypot(width, height) / 2;
+    const cx = width / 2;
+    const cy = height / 2;
+    const g = ctx.createLinearGradient(cx - Math.cos(a) * r, cy - Math.sin(a) * r, cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+    g.addColorStop(0, spec.from);
+    g.addColorStop(1, spec.to);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+  }
+}
+
+async function cutWithBackground(obj, spec) {
+  const url = await cutSourceUrl(obj);
+  if (!url) return null;
+  const cut = await loadImg(url);
+  const canvas = document.createElement('canvas');
+  canvas.width = cut.naturalWidth || cut.width;
+  canvas.height = cut.naturalHeight || cut.height;
+  const ctx = canvas.getContext('2d');
+  if (spec.kind === 'image' && spec.src) {
+    const bg = await loadImg(spec.src);
+    const scale = Math.max(canvas.width / bg.naturalWidth, canvas.height / bg.naturalHeight);
+    const dw = bg.naturalWidth * scale;
+    const dh = bg.naturalHeight * scale;
+    ctx.drawImage(bg, (canvas.width - dw) / 2, (canvas.height - dh) / 2, dw, dh);
+  } else {
+    backgroundPaint(ctx, canvas.width, canvas.height, spec);
+  }
+  ctx.drawImage(cut, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/png');
+}
+
+async function setCutBackground(obj, spec) {
+  if (!obj) return;
+  if (spec.kind === 'none') {
+    const url = await cutSourceUrl(obj);
+    if (!url) { toast(L('مفيش نسخة مفرّغة محفوظة للصورة دي', 'There is no saved cut for this picture'), true); return; }
+    await applyCutResult(obj, url, { isCut: false });
+    toast(L('رجعت شفافة', 'Back to transparent'));
+    return;
+  }
+  const dataUrl = await cutWithBackground(obj, spec);
+  if (!dataUrl) { toast(L('مفيش نسخة مفرّغة محفوظة للصورة دي', 'There is no saved cut for this picture'), true); return; }
+  await applyCutResult(obj, dataUrl, { isCut: false });
+}
+
+// The step that appears in the same panel once the background is gone.
+function bgBackgroundStep(back, obj) {
+  const box = back.querySelector('.dialog');
+  if (!box) return;
+  box.innerHTML = '';
+  box.style.maxWidth = '520px';
+  const h = document.createElement('h2');
+  h.textContent = L('أضف خلفية', 'Add a background');
+  const sub = document.createElement('p');
+  sub.className = 'dialog-sub';
+  sub.textContent = L('الصورة المفرّغة في المقدمة زي ما هي. الخلفية بتتحفظ جوه الصورة، وتقدري ترجعيها شفافة في أي وقت.',
+    'The cut stays in front exactly as it is. The background is kept inside the picture, and you can bring back the transparent one whenever you want.');
+  const prev = document.createElement('canvas');
+  prev.id = 'bg2-prev';
+  prev.style.cssText = 'max-width:100%;border-radius:10px;border:1px solid #e3dcf5;background:repeating-conic-gradient(#e9e4f4 0% 25%, #fff 0% 50%) 50% / 18px 18px;display:block;margin:6px auto 10px';
+  const row = document.createElement('div');
+  row.className = 'prop-btns';
+  row.style.cssText = 'flex-wrap:wrap;gap:8px;justify-content:center';
+
+  const spec = { kind: 'none' };
+  const draw = async () => {
+    const url = await cutSourceUrl(obj);
+    if (!url) return;
+    const cut = await loadImg(url);
+    prev.width = Math.min(360, cut.naturalWidth);
+    prev.height = Math.round(prev.width * (cut.naturalHeight / cut.naturalWidth));
+    const ctx = prev.getContext('2d');
+    ctx.clearRect(0, 0, prev.width, prev.height);
+    if (spec.kind === 'image' && spec.src) {
+      const bg = await loadImg(spec.src);
+      const scale = Math.max(prev.width / bg.naturalWidth, prev.height / bg.naturalHeight);
+      ctx.drawImage(bg, (prev.width - bg.naturalWidth * scale) / 2, (prev.height - bg.naturalHeight * scale) / 2, bg.naturalWidth * scale, bg.naturalHeight * scale);
+    } else if (spec.kind !== 'none') {
+      backgroundPaint(ctx, prev.width, prev.height, spec);
+    }
+    ctx.drawImage(cut, 0, 0, prev.width, prev.height);
+  };
+
+  const btn = (label, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn';
+    b.style.cssText = 'padding:8px 12px;border-radius:10px;border:1px solid #cfc6e6;background:#fff;color:#3b0263;font:inherit;font-size:13px;cursor:pointer';
+    b.textContent = label;
+    b.addEventListener('click', fn);
+    return b;
+  };
+
+  const colorInput = document.createElement('input');
+  colorInput.type = 'color';
+  colorInput.value = '#ffffff';
+  colorInput.style.cssText = 'width:34px;height:34px;padding:0;border:1px solid #cfc6e6;border-radius:8px;background:#fff';
+  colorInput.title = L('لون الخلفية', 'Background colour');
+  colorInput.addEventListener('input', () => { spec.kind = 'color'; spec.color = colorInput.value; draw(); });
+
+  const gradA = document.createElement('input');
+  gradA.type = 'color';
+  gradA.value = '#c2185b';
+  gradA.style.cssText = colorInput.style.cssText;
+  const gradB = document.createElement('input');
+  gradB.type = 'color';
+  gradB.value = '#3b0263';
+  gradB.style.cssText = colorInput.style.cssText;
+  const gradAngle = document.createElement('input');
+  gradAngle.type = 'number';
+  gradAngle.value = '45';
+  gradAngle.min = '0';
+  gradAngle.max = '360';
+  gradAngle.style.cssText = 'width:64px;padding:6px;border:1px solid #cfc6e6;border-radius:8px;font:inherit;font-size:13px';
+  const gradRow = document.createElement('div');
+  gradRow.className = 'prop-btns';
+  gradRow.style.cssText = 'gap:6px;justify-content:center;align-items:center;margin:6px 0';
+  const gradApply = () => { spec.kind = 'gradient'; spec.from = gradA.value; spec.to = gradB.value; spec.angle = Number(gradAngle.value) || 0; draw(); };
+  [gradA, gradB].forEach((el) => el.addEventListener('input', gradApply));
+  gradAngle.addEventListener('input', gradApply);
+  gradRow.append(document.createTextNode(L('تدرّج:', 'Gradient:')), gradA, gradB, gradAngle);
+
+  const file = document.createElement('input');
+  file.type = 'file';
+  file.accept = 'image/*';
+  file.hidden = true;
+  file.addEventListener('change', async () => {
+    const f = file.files && file.files[0];
+    file.value = '';
+    if (!f) return;
+    const url = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f); });
+    spec.kind = 'image';
+    spec.src = url;
+    draw();
+  });
+
+  row.appendChild(colorInput);
+  row.appendChild(btn(L('لون', 'Colour'), () => { spec.kind = 'color'; spec.color = colorInput.value; draw(); }));
+  row.appendChild(btn(L('صورة من الجهاز', 'Picture from this device'), () => file.click()));
+  row.appendChild(btn(L('شفاف', 'Transparent'), async () => {
+    spec.kind = 'none';
+    await setCutBackground(obj, { kind: 'none' });
+    draw();
+  }));
+  row.appendChild(btn(L('تطبيق', 'Apply'), async () => {
+    if (spec.kind === 'none') { toast(L('اختاري لون أو تدرّج أو صورة الأول', 'Pick a colour, a gradient or a picture first')); return; }
+    await setCutBackground(obj, spec);
+    toast(L('الخلفية اتحطّت ورا الصورة المفرّغة', 'The background is in place behind the cut'));
+  }));
+
+  const done = document.createElement('button');
+  done.className = 'btn btn-primary';
+  done.textContent = L('تم', 'Done');
+  done.style.cssText = 'margin-top:12px;padding:9px 18px;border-radius:10px';
+  done.addEventListener('click', () => back.remove());
+
+  const note = document.createElement('p');
+  note.className = 'dialog-sub';
+  note.style.cssText = 'font-size:12px;margin:8px 0 0';
+  note.textContent = L('«شفاف» بترجّع الصورة المفرّغة زي الأول، والنسخة الأصلية محفوظة عندك في «رجّعي الأصل».',
+    'Transparent brings the cut back as it was; the untouched original stays available under "restore original".');
+
+  box.append(h, sub, prev, gradRow, row, note, done, file);
+  draw();
 }
 
 function bgDialog(obj) {
@@ -5633,6 +5946,7 @@ function bgDialog(obj) {
     + '<input type="range" id="bg-range" min="0" max="100" step="1" value="' + BG_TOLERANCE_DEFAULT + '">'
     + '<b id="bg-val">' + BG_TOLERANCE_DEFAULT + '</b></label>'
     + '<div class="dialog-actions">'
+    + '<button class="btn btn-ghost" id="bg-ai-hint" hidden>' + L('دي صورة فوتوغرافية — جرّبي إزالة بالذكاء الاصطناعي', 'This looks like a photo — try Remove with AI') + '</button>'
     + '<button class="btn btn-ghost" id="bg-cancel">' + L('إلغاء', 'Cancel') + '</button>'
     + '<button class="btn btn-primary" id="bg-go">' + L('إزالة الخلفية', 'Remove') + '</button>'
     + '</div></div>';
@@ -5661,8 +5975,11 @@ function bgDialog(obj) {
     prev.height = small.height;
     pctx.clearRect(0, 0, prev.width, prev.height);
     if (preview) pctx.drawImage(preview, 0, 0);
+    else pctx.drawImage(small, 0, 0);
     const share = result.cleared / (small.width * small.height);
     if (result.tainted) note.textContent = L('الصورة من رابط خارجي ومش مسموح نقرا بكسلاتها', 'This picture comes from a web link, so its pixels cannot be read');
+    else if (result.aborted) note.textContent = L('التسامح ده عالي جدًا — هيمسح أغلب الصورة. قلّليه، أو استخدمي «إزالة بالذكاء الاصطناعي» لو الصورة فيها شخص',
+      'This tolerance is far too high — it would wipe most of the picture. Lower it, or use "Remove with AI" for a photo with a person');
     else if (share < 0.002) note.textContent = L('مفيش حاجة اتشالت — زوّدي التسامح', 'Nothing was cleared — raise the tolerance');
     else note.textContent = L('اتشال ' + Math.round(share * 100) + '٪ من الصورة', Math.round(share * 100) + '% cleared');
   };
@@ -5673,71 +5990,108 @@ function bgDialog(obj) {
   draw();
 
   const close = () => back.remove();
+  if (bgLooksLikePhoto(small)) {
+    const hint = back.querySelector('#bg-ai-hint');
+    hint.hidden = false;
+    hint.addEventListener('click', () => { close(); bgAiDialog(obj); });
+  }
   back.querySelector('#bg-cancel').addEventListener('click', close);
   back.addEventListener('click', (event) => { if (event.target === back) close(); });
-  back.querySelector('#bg-go').addEventListener('click', () => {
+  back.querySelector('#bg-go').addEventListener('click', async () => {
     const result = bgClearCanvas(source, Number(range.value));
+    if (result.aborted) {
+      toast(L('التسامح عالي جدًا — الصورة كانت هتتبوّظ. قلّلي التسامح، أو استخدمي «إزالة بالذكاء الاصطناعي» لو فيها شخص', 'That tolerance would have wrecked the picture. Lower it, or use "Remove with AI" if there is a person in it'), true);
+      return;
+    }
     if (!result.canvas) { toast(L('مقدرتش أعدّل الصورة دي', 'Could not edit that picture'), true); return; }
-    const dataUrl = result.canvas.toDataURL('image/png');
-    const boxW = obj.width * obj.scaleX;
-    const boxH = obj.height * obj.scaleY;
-    const img = new Image();
-    img.onload = () => {
-      replaceImagePixels(obj, img, dataUrl);
-      obj.set({ scaleX: boxW / obj.width, scaleY: boxH / obj.height });
-      obj.setCoords();
-      canvas.requestRenderAll();
-      pushHistory();
-      scheduleSave();
-      syncProps();
-      close();
-      toast(L('الخلفية اتشالت', 'Background removed'));
-    };
-    img.onerror = () => toast(L('الصورة الجديدة مش راضية تتحمّل', 'The new picture would not load'), true);
-    img.src = dataUrl;
+    // The mask was made on the working copy; it is laid over the picture at its own size.
+    const full = bgFullCanvas(obj);
+    const cut = composeCut(full, result.canvas);
+    if (!cut) { toast(L('مقدرتش أعدّل الصورة دي', 'Could not edit that picture'), true); return; }
+    const dataUrl = cut.toDataURL('image/png');
+    try {
+      await applyCutResult(obj, dataUrl, { isCut: true });
+    } catch (error) {
+      toast(L('الصورة الجديدة مش راضية تتحمّل', 'The new picture would not load'), true);
+      return;
+    }
+    toast(L('الخلفية اتشالت بدقة الصورة الأصلية', 'Background removed at the picture\'s own resolution'));
+    bgBackgroundStep(back, obj);
   });
 }
 
 
-// ---------- background removal: the AI pass ----------
+// ---------- background removal: the model pass ----------
 // The plain fill above handles a one-colour background. A photograph (a person, a real
-// object, a busy background) needs a model, so this button loads one the first time it is
-// pressed and never before: the editor file stays as light as it is today for anyone who
-// does not use it.
+// object, a busy background) needs a model.
 //
-// @imgly/background-removal is AGPL-3.0. It is loaded from a CDN at click time, not
-// bundled into this file, and it is only acceptable here because the editor is not sold:
-// Asmaa confirmed that. If the editor is ever sold or its code handed over as a product,
-// this call has to go (or the licence has to be bought) before that happens.
+// The model used to be @imgly/background-removal, which fetched its files from
+// staticimgly.com. That host now answers 404 for every file under the path the library asks
+// for, so every attempt failed and the button fell back to the plain fill, which is what
+// tore the picture apart. The segmenter below comes from MediaPipe (Apache-2.0), keeps its
+// wasm and its 250 KB model on jsDelivr, and runs on the device: no key, no upload, and it
+// downloads in a few seconds on a tablet.
+const SEG_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/';
+let segLoading = null;
 
-const AI_BG_CDN = 'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm';
-let aiBgLoading = null;
-
-function aiBgModule() {
-  if (!aiBgLoading) {
-    aiBgLoading = import(/* webpackIgnore: true */ /* @vite-ignore */ AI_BG_CDN).catch((error) => {
-      aiBgLoading = null;
-      throw error;
-    });
-  }
-  return aiBgLoading;
+function loadSegmenter() {
+  if (window.SelfieSegmentation) return Promise.resolve(window.SelfieSegmentation);
+  if (segLoading) return segLoading;
+  segLoading = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = SEG_CDN + 'selfie_segmentation.js';
+    script.crossOrigin = 'anonymous';
+    script.async = true;
+    script.setAttribute('data-gl-quiet', '1');
+    script.onload = () => {
+      if (window.SelfieSegmentation) resolve(window.SelfieSegmentation);
+      else reject(new Error('segmenter missing'));
+    };
+    script.onerror = () => reject(new Error('segmenter script failed'));
+    document.head.appendChild(script);
+  }).catch((error) => {
+    segLoading = null;
+    throw error;
+  });
+  return segLoading;
 }
 
-const AI_BG_MAX = 1024;
-const AI_BG_TIMEOUT_MS = 60000;
+const SEG_INPUT_MAX = 1600;
+const AI_BG_TIMEOUT_MS = 45000;
 
-// The smallest model first, on the GPU if the browser allows it and on the CPU if not.
-async function aiRemove(blob, onProgress, shouldStop) {
-  const mod = await aiBgModule();
-  const removeBackground = mod.removeBackground || (mod.default && mod.default.removeBackground);
-  if (typeof removeBackground !== 'function') throw new Error('model failed to load');
-  const base = { model: 'isnet_quint8', progress: onProgress };
-  try {
-    return await removeBackground(blob, Object.assign({}, base, { device: 'gpu' }));
-  } catch (error) {
-    if (shouldStop && shouldStop()) throw error;
-    return await removeBackground(blob, Object.assign({}, base, { device: 'cpu' }));
-  }
+// Cuts the person out of the picture and returns a canvas of the same size with the
+// background gone. The mask edge is softened a little, otherwise hair and shoulders come out
+// with a staircase edge that shows on a print.
+async function aiRemovePerson(source, onStage, shouldStop) {
+  const Segmenter = await loadSegmenter();
+  if (shouldStop && shouldStop()) throw new Error('cancelled');
+  onStage('model');
+  const scale = Math.min(1, SEG_INPUT_MAX / Math.max(source.width, source.height));
+  const work = document.createElement('canvas');
+  work.width = Math.max(1, Math.round(source.width * scale));
+  work.height = Math.max(1, Math.round(source.height * scale));
+  work.getContext('2d').drawImage(source, 0, 0, work.width, work.height);
+  const segmenter = new Segmenter({ locateFile: (file) => SEG_CDN + file });
+  segmenter.setOptions({ modelSelection: 0 });
+  onStage('cut');
+  const mask = await new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn, value) => { if (!settled) { settled = true; fn(value); } };
+    segmenter.onResults((results) => finish(resolve, results && results.segmentationMask));
+    segmenter.send({ image: work }).catch((error) => finish(reject, error));
+    setTimeout(() => finish(reject, new Error('timeout')), AI_BG_TIMEOUT_MS);
+  });
+  if (!mask) throw new Error('no mask');
+  if (shouldStop && shouldStop()) throw new Error('cancelled');
+  const out = document.createElement('canvas');
+  out.width = work.width;
+  out.height = work.height;
+  const ctx = out.getContext('2d');
+  try { ctx.filter = 'blur(1.5px)'; } catch (error) { /* browser without filter */ }
+  ctx.drawImage(mask, 0, 0, out.width, out.height);
+  ctx.filter = 'none';
+  if (typeof segmenter.close === 'function') { try { segmenter.close(); } catch (error) { /* already closed */ } }
+  return out;
 }
 
 function bgAiDialog(obj) {
@@ -5747,8 +6101,8 @@ function bgAiDialog(obj) {
   back.className = 'dialog-backdrop';
   back.innerHTML = '<div class="dialog bg-dialog">'
     + '<h2>' + L('إزالة الخلفية بالذكاء الاصطناعي', 'Remove the background with AI') + '</h2>'
-    + '<p class="dialog-sub">' + L('بتشتغل على أي صورة — أشخاص وأشياء وخلفيات مش سادة. أول مرة بتاخد وقت أطول لأن الموديل بيتحمّل، وبعدها بيتحفظ في المتصفح.',
-      'Works on any picture — people, objects, busy backgrounds. The first time takes longer because the model downloads; after that it is kept in the browser.') + '</p>'
+    + '<p class="dialog-sub">' + L('بتفصل الشخص عن أي خلفية، حتى لو معقّدة. أول مرة بتحمّل الموديل (صغير) وبعدها بيبقى محفوظ. مش مخصصة للمنتجات والأشياء — دي ليها «إزالة الخلفية» السادة لو خلفيتها لون واحد.',
+      'Cuts a person out of any background, however busy. The first time it downloads a small model, then keeps it. It is not made for products and objects — use the plain removal for those when the background is one colour.') + '</p>'
     + '<div class="bg-preview"><canvas id="ai-prev"></canvas><span class="bg-prev-note" id="ai-note">' + L('جاهزة', 'Ready') + '</span></div>'
     + '<div class="bg-progress" id="ai-prog" hidden><i id="ai-bar"></i></div>'
     + '<div class="dialog-actions">'
@@ -5790,10 +6144,10 @@ function bgAiDialog(obj) {
   go.addEventListener('click', async () => {
     go.disabled = true;
     prog.hidden = false;
-    setPercent(2);
-    note.textContent = L('بتحمّل الموديل… أول مرة بس', 'Loading the model… first time only');
+    setPercent(10);
+    note.textContent = L('بحمّل الموديل… أول مرة بس', 'Loading the model… first time only');
     const started = Date.now();
-    // A slow device must not leave her waiting: after a minute the attempt is dropped and
+    // A slow device must not leave her waiting: after the limit the attempt is dropped and
     // she is offered the plain removal instead.
     timer = setTimeout(() => {
       if (closed) return;
@@ -5803,63 +6157,28 @@ function bgAiDialog(obj) {
       plain.hidden = false;
       note.textContent = L('الطريقة دي مش مناسبة للجهاز ده — جرّبي إزالة الخلفية السادة',
         'This method does not suit this device — try the plain removal');
-    }, AI_BG_TIMEOUT_MS);
+    }, AI_BG_TIMEOUT_MS + 15000);
     try {
-      // The model runs on a copy no bigger than AI_BG_MAX, then the result is scaled back
-      // up to the picture's own size.
-      const scale = Math.min(1, AI_BG_MAX / Math.max(source.width, source.height));
-      const work = document.createElement('canvas');
-      work.width = Math.max(1, Math.round(source.width * scale));
-      work.height = Math.max(1, Math.round(source.height * scale));
-      work.getContext('2d').drawImage(source, 0, 0, work.width, work.height);
-      const blob = await new Promise((resolve) => work.toBlob(resolve, 'image/png'));
-      if (!blob) throw new Error('no blob');
-      // The library reports each stage on its own 0-100 scale, so the download is mapped to
-      // the first 45% and the work to the rest, and the bar never walks backwards.
-      let shown = 0;
-      const out = await aiRemove(blob, (key, current, total) => {
-        if (closed || cancelled || !total) return;
-        const stage = String(key || '');
-        const share = Math.max(0, Math.min(1, current / total));
-        const mapped = stage.indexOf('fetch') === 0 ? Math.round(share * 45) : 45 + Math.round(share * 55);
-        if (mapped <= shown) return;
-        shown = mapped;
-        setPercent(mapped);
-        note.textContent = L('شغالة… ' + mapped + '٪', 'Working… ' + mapped + '%');
+      const cutCanvas = await aiRemovePerson(source, (stage) => {
+        if (closed || cancelled) return;
+        setPercent(stage === 'model' ? 35 : 70);
+        note.textContent = stage === 'model'
+          ? L('الموديل وصل — بجهّز الصورة', 'The model is here — preparing the picture')
+          : L('بفصل الشخص عن الخلفية…', 'Cutting the person out…');
       }, () => closed || cancelled);
       clearTimeout(timer);
       if (closed || cancelled) return;
       setPercent(100);
-      const outUrl = URL.createObjectURL(out);
-      const cut = new Image();
-      cut.onload = () => {
-        URL.revokeObjectURL(outUrl);
-        if (closed) return;
-        const full = document.createElement('canvas');
-        full.width = source.width;
-        full.height = source.height;
-        full.getContext('2d').drawImage(cut, 0, 0, full.width, full.height);
-        const dataUrl = full.toDataURL('image/png');
-        const boxW = obj.width * obj.scaleX;
-        const boxH = obj.height * obj.scaleY;
-        const img = new Image();
-        img.onload = () => {
-          replaceImagePixels(obj, img, dataUrl);
-          obj.set({ scaleX: boxW / obj.width, scaleY: boxH / obj.height });
-          obj.setCoords();
-          canvas.requestRenderAll();
-          pushHistory();
-          scheduleSave();
-          syncProps();
-          const seconds = Math.round((Date.now() - started) / 100) / 10;
-          close();
-          toast(L('الخلفية اتشالت بالذكاء الاصطناعي في ' + seconds + ' ثانية', 'Background removed with AI in ' + seconds + 's'));
-        };
-        img.onerror = () => { note.textContent = L('الصورة الناتجة مش راضية تتحمّل', 'The result would not load'); go.disabled = false; };
-        img.src = dataUrl;
-      };
-      cut.onerror = () => { note.textContent = L('الصورة الناتجة مش راضية تتحمّل', 'The result would not load'); go.disabled = false; };
-      cut.src = outUrl;
+      // The model works on a capped copy and returns only the mask; the picture underneath is
+      // the full one, so the cut keeps every pixel it arrived with.
+      const full = bgFullCanvas(obj) || source;
+      const cut = composeCut(full, cutCanvas);
+      if (!cut) throw new Error('no cut');
+      const dataUrl = cut.toDataURL('image/png');
+      await applyCutResult(obj, dataUrl, { isCut: true });
+      const seconds = Math.round((Date.now() - started) / 100) / 10;
+      toast(L('الخلفية اتشالت في ' + seconds + ' ثانية', 'Background removed in ' + seconds + 's'));
+      bgBackgroundStep(back, obj);
     } catch (error) {
       clearTimeout(timer);
       if (closed) return;
@@ -12324,6 +12643,19 @@ function exportDialogState() {
   const sel = document.querySelector('#ex-format');
   const host = document.querySelector('#ex-format-field') || (sel && sel.parentElement);
   if (!sel || !host) return;
+  // The size the page will actually come out at, so the number is known before the file is made.
+  const printSel = document.getElementById('ex-print');
+  const sizeHint = document.getElementById('ex-print-hint');
+  if (printSel && sizeHint) {
+    if (!printSel.dataset.wired) {
+      printSel.dataset.wired = '1';
+      printSel.addEventListener('change', () => exportDialogState());
+    }
+    const mult = Number(printSel.value) || 2;
+    const page = pagePx();
+    sizeHint.textContent = L('الصفحة هتطلع ' + Math.round(page.w * mult) + ' × ' + Math.round(page.h * mult) + ' بكسل (' + Math.round(mult * 96) + ' dpi)',
+      'The page comes out at ' + Math.round(page.w * mult) + ' × ' + Math.round(page.h * mult) + ' px (' + Math.round(mult * 96) + ' dpi)');
+  }
   let note = document.getElementById('ex-pdf-note');
   if (!note) {
     note = document.createElement('div');
@@ -12363,6 +12695,448 @@ function exportDialogState() {
     btn.addEventListener('click', () => { convertAllTextToPaths(); });
     note.appendChild(btn);
   }
+}
+
+
+
+// ---------- the right-hand menus float, like the tashkeel and chemistry panels ----------
+// The shapes, insert and text menus used to be fixed popups pinned to their toolbar button.
+// In landscape on a tablet that put the bottom of the list under the pages bar, where it could
+// not be reached. Each menu now lives in a floating panel with its own header: drag it anywhere,
+// the position is kept, and the list scrolls inside it.
+const FLOAT_MENUS = [
+  { pop: 'pop-shapes', title: L('أشكال', 'Shapes') },
+  { pop: 'pop-insert', title: L('إدراج', 'Insert') },
+  { pop: 'pop-text', title: L('نص', 'Text') },
+];
+const floatPanels = new Map();
+let floatBusy = false;
+
+function floatPosKey(pop) { return 'gl_float_' + pop; }
+
+function floatSavedPos(pop) {
+  try {
+    const raw = localStorage.getItem(floatPosKey(pop));
+    if (!raw) return null;
+    const pos = JSON.parse(raw);
+    if (typeof pos.left !== 'number' || typeof pos.top !== 'number') return null;
+    return pos;
+  } catch (error) {
+    return null;
+  }
+}
+
+function floatSavePos(pop, panel) {
+  try {
+    localStorage.setItem(floatPosKey(pop), JSON.stringify({
+      left: parseInt(panel.style.left, 10) || 0,
+      top: parseInt(panel.style.top, 10) || 0,
+    }));
+  } catch (error) { /* private mode */ }
+}
+
+function floatClamp(panel) {
+  const rect = panel.getBoundingClientRect();
+  const w = rect.width || 240;
+  const h = rect.height || 320;
+  const left = Math.min(Math.max(6, rect.left), Math.max(6, window.innerWidth - w - 6));
+  const top = Math.min(Math.max(6, rect.top), Math.max(6, window.innerHeight - h - 6));
+  panel.style.left = Math.round(left) + 'px';
+  panel.style.top = Math.round(top) + 'px';
+}
+
+function floatPlace(pop, panel, anchorBtn) {
+  const saved = floatSavedPos(pop);
+  if (saved) {
+    panel.style.left = saved.left + 'px';
+    panel.style.top = saved.top + 'px';
+    floatClamp(panel);
+    return;
+  }
+  const bar = anchorBtn ? anchorBtn.getBoundingClientRect() : null;
+  const w = panel.getBoundingClientRect().width || 240;
+  const rtl = document.documentElement.dir === 'rtl';
+  let left = bar ? (rtl ? bar.left - w - 8 : bar.right + 8) : window.innerWidth - w - 16;
+  let top = bar ? bar.top : 70;
+  if (left < 6) left = Math.min(bar ? bar.right + 8 : 16, window.innerWidth - w - 6);
+  panel.style.left = Math.round(left) + 'px';
+  panel.style.top = Math.round(Math.max(6, top)) + 'px';
+  floatClamp(panel);
+}
+
+function floatPanelShown(panel) {
+  return panel.style.display !== 'none';
+}
+
+function floatSetPanel(panel, on) {
+  panel.style.display = on ? 'flex' : 'none';
+}
+
+function floatCloseAll(exceptPop) {
+  floatBusy = true;
+  floatPanels.forEach((rec, pop) => {
+    if (pop === exceptPop) return;
+    rec.el.hidden = true;
+    floatSetPanel(rec.panel, false);
+  });
+  floatBusy = false;
+}
+
+function floatToggle(pop, anchorBtn) {
+  const rec = floatPanels.get(pop);
+  if (!rec) return;
+  const willOpen = !floatPanelShown(rec.panel) || rec.el.hidden;
+  floatCloseAll(pop);
+  floatBusy = true;
+  rec.el.hidden = !willOpen;
+  floatSetPanel(rec.panel, willOpen);
+  floatBusy = false;
+  if (!willOpen) return;
+  floatPlace(pop, rec.panel, anchorBtn);
+}
+
+function floatMenuSetup() {
+  FLOAT_MENUS.forEach(({ pop, title }) => {
+    const el = document.getElementById(pop);
+    if (!el || el.closest('.gl-float')) return;
+    const panel = document.createElement('div');
+    panel.className = 'gl-float';
+    panel.id = 'glf-' + pop;
+    panel.style.cssText = 'position:fixed;z-index:70;display:none;flex-direction:column;'
+      + 'background:var(--surface,#fff);border:1px solid var(--hairline,#e3dcf5);border-radius:12px;'
+      + 'box-shadow:0 18px 40px rgba(59,2,99,.22);max-height:min(72vh,560px);'
+      + 'width:min(258px,92vw);min-width:190px;overflow:hidden';
+
+    const head = document.createElement('div');
+    head.className = 'gl-float-head';
+    head.style.cssText = 'display:flex;align-items:center;gap:8px;padding:8px 10px;cursor:grab;'
+      + 'touch-action:none;user-select:none;background:#f4f0ff;border-bottom:1px solid var(--hairline,#e3dcf5)';
+    const grip = document.createElement('span');
+    grip.textContent = '⠿';
+    grip.style.cssText = 'color:#7c5cbf;font-size:14px;line-height:1';
+    const label = document.createElement('span');
+    label.textContent = title;
+    label.style.cssText = 'font-weight:800;font-size:13px;color:#3b0263;flex:1;text-align:start';
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'gl-float-close';
+    close.textContent = '✕';
+    close.title = L('إغلاق', 'Close');
+    close.style.cssText = 'border:none;background:transparent;color:#5b3fa3;font-size:15px;line-height:1;cursor:pointer;padding:4px 6px;border-radius:6px';
+    close.addEventListener('click', () => floatToggle(pop));
+    head.append(grip, label, close);
+
+    const body = document.createElement('div');
+    body.className = 'gl-float-body';
+    body.style.cssText = 'overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;padding:6px;flex:1 1 auto;min-height:0';
+
+    // The menu keeps its identity, so every button inside keeps the handler it already had.
+    el.style.cssText += ';position:static;box-shadow:none;border:none;border-radius:0;padding:0;'
+      + 'min-width:0;z-index:auto;max-height:none;background:transparent';
+    el.hidden = true;
+    body.appendChild(el);
+    panel.append(head, body);
+    document.body.appendChild(panel);
+
+    let drag = null;
+    head.addEventListener('pointerdown', (event) => {
+      if (event.target.closest('.gl-float-close')) return;
+      const rect = panel.getBoundingClientRect();
+      drag = { dx: event.clientX - rect.left, dy: event.clientY - rect.top, id: event.pointerId };
+      head.style.cursor = 'grabbing';
+      try { head.setPointerCapture(event.pointerId); } catch (error) { /* older browser */ }
+      event.preventDefault();
+    });
+    head.addEventListener('pointermove', (event) => {
+      if (!drag) return;
+      panel.style.left = Math.round(event.clientX - drag.dx) + 'px';
+      panel.style.top = Math.round(event.clientY - drag.dy) + 'px';
+      floatClamp(panel);
+    });
+    const stopDrag = (event) => {
+      if (!drag) return;
+      drag = null;
+      head.style.cursor = 'grab';
+      try { head.releasePointerCapture(event.pointerId); } catch (error) { /* ignore */ }
+      floatSavePos(pop, panel);
+    };
+    head.addEventListener('pointerup', stopDrag);
+    head.addEventListener('pointercancel', stopDrag);
+
+    // Existing code closes a menu with `pop.hidden = true`; the panel follows it.
+    const observer = new MutationObserver(() => {
+      if (floatBusy) return;
+      floatSetPanel(panel, !el.hidden);
+      if (!el.hidden) floatClamp(panel);
+    });
+    observer.observe(el, { attributes: true, attributeFilter: ['hidden'] });
+
+    floatPanels.set(pop, { panel, el, head, body });
+  });
+  window.addEventListener('resize', () => {
+    floatPanels.forEach((rec) => { if (floatPanelShown(rec.panel)) floatClamp(rec.panel); });
+  });
+}
+
+// ---------- the two printed guides ----------
+// Written for the tablet: short lines, numbered steps, and the size of every product the
+// templates offer, so the numbers here match what the template actually lays down.
+const GUIDE_BRAND = {
+  title: 'تعليمات البراند',
+  sub: 'من طلب العميل لحد تسليم الملفات، المج والكوب والشنطة والتيشيرت والطقم.',
+  blocks: [
+    {
+      h: 'خطوات الشغل',
+      ordered: true,
+      items: [
+        'استلمي الطلب كامل: المنتج، الكمية، لون المنتج، مكان الطباعة، الموعد. واطلبي الشعار الأصلي (SVG أو PDF أو AI)، الصورة JPG مش كفاية للطباعة.',
+        'افتحي مشروع بمقاس المنتج، وبعدها من «أدوات اللوجو» ← «قوالب البراندات» اختاري المنتج: التصميم بينزل مقصوص على منطقة الطباعة على طول.',
+        'حطّي الشعار جوه المنطقة. لو الملف صورة، حوّلي النص لمسار أو ارسمي بالقلم، الصورة المكبّرة بتبكسل على المنتج.',
+        'ظبطي المقاس: من الخطوات تحت اللوحة «المقاس» و«منطقة الطباعة»، وبعدها «اقصي التصميم على منطقة الطباعة» فمايطلعش حاجة برّاها.',
+        'الألوان: سجّلي ألوان العميل في «براند كيت» (٥ ألوان كحد أقصى للطباعة بالشبلونة). لو المنتج غامق جهّزي نسخة بيضا من الشعار.',
+        'راجعي من «معاينة اللوجو على خلفيات ومقاسات»: لو الشعار مش مقروء في ٣٦px، يبقى فيه تفاصيل أكتر من اللازم للطباعة الصغيرة.',
+        'اختبري الحواف: زوّمي ٤٠٠٪ على حدود التصميم، أي حرف خارج منطقة الطباعة هيتقطع في التنفيذ.',
+        'صدّري: SVG لكل صفحة، و PDF فيكتور للطبع، و PNG بخلفية شفافة للمعاينة والسوشيال.',
+      ],
+    },
+    {
+      h: 'العميل بياخد إيه',
+      items: [
+        'SVG (مسارات) + PDF فيكتور، يتكبّروا لأي مقاس من غير بكسلة.',
+        'PNG بخلفية شفافة بعرض الطباعة الحقيقي (٣٠٠dpi ≈ ١٢ بكسل للمليمتر).',
+        'نسخة أحادية اللون (أسود)، لأي طباعة بلون واحد أو حفر.',
+        'ملف الألوان: كود HEX + أقرب CMYK، واسم البانتون لو موجود.',
+        'أسماء الخطوط المستخدمة وترخيصها، أو النص محوّل مسار (الأضمن).',
+        'صورة معاينة (mockup) على المنتج نفسه قبل التنفيذ.',
+      ],
+    },
+    {
+      h: 'المقاسات ومنطقة الطباعة',
+      table: {
+        head: ['المنتج', 'مقاس التصميم', 'ملاحظات'],
+        rows: [
+          ['مج ١١ أونصة', '٢٠٠ × ٨٥ مم', 'سيب ١٠ مم من كل جنب (المقبض) وخلي المهم في النص'],
+          ['كوب ورقي', '٢٠٠ × ٨٠ مم', 'سيب ٨ مم من فوق (الشفّة) ومن تحت (القاعدة)'],
+          ['شنطة توت', '٣٠٠ × ٣٥٠ مم', 'وش واحد، في منتصف الشنطة، وسيب ٣ سم من الحواف'],
+          ['تيشيرت', '٢١٠ × ٢٩٧ مم (A4)', '٧–٨ سم تحت الياقة، في نص الصدر'],
+          ['طقم رياضي / كورة', 'صدر ٩٠×٩٠ · ظهر ٢٥٠×٣٠٠ · كم ٧٠×٧٠', 'الظهر للاسم والرقم، والصدر للشعار'],
+        ],
+      },
+      note: 'الطقم مش في القوالب، اعمليه بمقاس مخصص من «المقاس» بنفس الأرقام دي.',
+    },
+    {
+      h: 'الخطوط: إيه اللي ينفع وإيه اللي يتجنّب',
+      items: [
+        'سيراميك (مج وكوب): سمك الخط ما يقلّش عن ٠.٣ مم. الخطوط الرفيعة والحروف المتصلة الرقيقة بتختفي في الطباعة. Cairo Bold و Alexandria و Almarai Bold آمنين.',
+        'قماش (تيشيرت وطقم): الشبلونة لون واحد لكل طبقة، فبلاش تدرجات وظلال. لو هتطبعي DTF ينفع تدرّج، بس أي خط أقل من ١ مم بيتقصف.',
+        'قماش غامق: اطبعي نسخة بيضا أو حطي طبقة أساس فاتحة تحت الشعار.',
+        'تجنّبي: خطوط مجانية للاستخدام الشخصي (بتعمل مشكلة قانونية للعميل)، والخطوط المزخرفة في المقاسات الصغيرة، وأي تفصيلة أقل من ٠.٥ مم.',
+      ],
+    },
+    {
+      h: 'أدوات المحرر في كل خطوة',
+      items: [
+        'قوالب البراندات ← بداية الشغل والمقاس الصح.',
+        'المقاس + منطقة الطباعة + اقصي التصميم ← تظبيط التصميم على المنتج.',
+        'براند كيت ← ألوان وخطوط العميل محفوظة تستخدميها في أي شغل تاني ليه.',
+        'معاينة اللوجو ← المراجعة قبل التسليم.',
+        'تحويل النص لمسار ← قبل تصدير الفيكتور.',
+        'تصدير SVG و PDF فيكتور ← التسليم النهائي.',
+      ],
+    },
+  ],
+};
+
+const GUIDE_LOGO = {
+  title: 'تعليمات اللوجو',
+  sub: 'أنواع اللوجو، خطوات التصميم، والتسليم الصح، من غير أخطاء تتكرر.',
+  blocks: [
+    {
+      h: 'أنواع اللوجو',
+      items: [
+        'اسم فقط (Wordmark): الاسم بحروف مصممة، زي جوجل. مناسب للأسماء القصيرة.',
+        'حروف (Lettermark): حرفين أو تلاتة، زي IBM. مناسب للأسماء الطويلة.',
+        'رمز (Symbol): علامة من غير اسم، بتشتغل لوحدها في الأيقونة والاستيكر.',
+        'تركيبي: رمز + اسم، وهو الأشهر لأنه بيشتغل في الحالتين.',
+        'مختوم/دائري: للختم والاستيكر وأزرار السوشيال.',
+        'حروفي مرسوم: حروف مرسومة بالإيد، حلوة بس لازم تتحوّل مسار.',
+      ],
+    },
+    {
+      h: 'خطوات التصميم',
+      ordered: true,
+      items: [
+        'البريف: النشاط، الجمهور، المنافسين، وفين اللوجو هيظهر (لافتة، سوشيال، طباعة على قماش). اسألي كمان عن ألوان بيحبها واللي بيكرهها.',
+        'البحث: ٣–٥ لوجوهات في نفس المجال، وحددي إيه اللي مش عايزة تشبهه.',
+        'اسكتش على ورق: ١٠–١٥ فكرة سريعة أبيض وأسود قبل ما تفتحي البرنامج.',
+        'نفّذي ٢–٣ أفكار في المحرر: قلم المسارات للأشكال، ومكتبة الأيقونات كنقطة بداية، وتحويل النص لمسار في الآخر.',
+        'اختبري: على أبيض وعلى غامق، في ٣٦px، أبيض وأسود، ومن مسافة ٣ متر (اللافتة).',
+        'سلّمي الملفات كاملة، ومعاها نسخة أفقية ونسخة رأسية.',
+      ],
+    },
+    {
+      h: 'الألوان',
+      items: [
+        'ابدأي أبيض وأسود. لو اللوجو مش شغال من غير لون، مش هيشتغل ملوّن.',
+        '٢–٣ ألوان كفاية، وسجّليهم في «براند كيت» عشان تستخدميهم في كل شغل العميل.',
+        'بلاش تدرّجات في اللوجو: بتتكسر في الطباعة بلون واحد والفينيل.',
+        'كل لون لازم يبان على أبيض وعلى غامق، وإلا محتاجة نسخة معكوسة.',
+      ],
+    },
+    {
+      h: 'الخطوط',
+      items: [
+        'خط واحد أو اتنين كحد أقصى. أكتر من كده اللوجو بيبقى مهرجان.',
+        'اختاري خط مرخّص للاستخدام التجاري، وسجّلي اسمه وترخيصه في ملف التسليم.',
+        'حوّلي النص مسار قبل التسليم، عشان مايتغيرش لو العميل مش عنده الخط.',
+      ],
+    },
+    {
+      h: 'أدوات اللوجو الثمانية ومتى تستخدميها',
+      items: [
+        'قلم المسارات + تعديل النقاط: لرسم علامة من الصفر، أو تظبيط شكل جاهز نقطة بنقطة.',
+        'أدوات الأشكال (اتحاد، طرح، تقاطع، تقسيم): لبناء علامة من دايرتين أو حرف وشكل، والنتيجة مسار واحد.',
+        'تحويل النص لمسار: آخر خطوة قبل التسليم، عشان الخط مايتغيرش على جهاز العميل.',
+        'تصدير SVG و PDF فيكتور: ملفات التسليم الأساسية.',
+        'الشبكة وخطوط الدليل والتناظر: لمحاذاة العناصر وضبط التماثل بدقة.',
+        'مكتبة الأيقونات: نقطة بداية سريعة لرمز، وبعدها عدّلي نقاطه.',
+        'براند كيت: تحفظي ألوان وخطوط العميل وتستخدميهم في أي شغل تاني ليه.',
+        'الأنماط والتدرجات ومعاينة اللوجو على خلفيات ومقاسات: للمراجعة الأخيرة قبل التسليم.',
+      ],
+    },
+    {
+      h: 'اللي بيتسلّم للعميل',
+      items: [
+        'SVG + PDF فيكتور، الأصل.',
+        'PNG بخلفية شفافة، مقاس كبير ومقاس صغير للأيقونة.',
+        'نسخة أحادية اللون (أسود) ونسخة معكوسة (بيضا).',
+        'نسخة أفقية ونسخة رأسية.',
+        'ملف الألوان (HEX + CMYK) وأسماء الخطوط وترخيصها.',
+      ],
+    },
+    {
+      h: 'أخطاء شائعة',
+      items: [
+        'تفاصيل كتير بتختفي لما اللوجو يصغر، اختصري من الأول.',
+        'خمس خطوط في لوجو واحد.',
+        'تدرجات وظلال في لوجو هيتطبع بلون واحد.',
+        'خط مجاني للاستخدام الشخصي على شغل مدفوع.',
+        'تسليم PNG بس، من غير فيكتور، العميل هيرجعلك تاني.',
+        'لوجو على خلفية مش شفافة، أو مفيش مسافة آمنة حواليه.',
+        'مفيش نسخة أحادية، فتتحوّل لصورة بايظة في الفاكس والختم.',
+      ],
+    },
+  ],
+};
+
+function guideDialog(guide) {
+  // A second tap while a guide is open closes the first one instead of stacking a copy behind it.
+  const open = document.getElementById('guide-backdrop');
+  if (open) open.remove();
+  const back = document.createElement('div');
+  back.className = 'dialog-backdrop';
+  back.id = 'guide-backdrop';
+  const box = document.createElement('div');
+  box.className = 'dialog';
+  box.style.cssText = 'max-width:720px;width:96vw;max-height:88vh;overflow:auto;text-align:start';
+  const h = document.createElement('h2');
+  h.textContent = guide.title;
+  h.style.cssText = 'margin:0 0 4px;font-size:21px';
+  const sub = document.createElement('p');
+  sub.className = 'dialog-sub';
+  sub.textContent = guide.sub;
+  sub.style.cssText = 'margin:0 0 14px;font-size:14px;color:#6b5b8f;line-height:1.7';
+  box.append(h, sub);
+  guide.blocks.forEach((block) => {
+    const head = document.createElement('h3');
+    head.textContent = block.h;
+    head.style.cssText = 'margin:16px 0 6px;font-size:16px;color:#3b0263';
+    box.appendChild(head);
+    if (block.table) {
+      const table = document.createElement('table');
+      table.style.cssText = 'width:100%;border-collapse:collapse;font-size:14px';
+      const thead = document.createElement('thead');
+      const hr = document.createElement('tr');
+      block.table.head.forEach((cell) => {
+        const th = document.createElement('th');
+        th.textContent = cell;
+        th.style.cssText = 'text-align:start;padding:7px 8px;background:#f4f0ff;color:#3b0263;border-bottom:1px solid #e3dcf5;font-size:13px';
+        hr.appendChild(th);
+      });
+      thead.appendChild(hr);
+      table.appendChild(thead);
+      const tbody = document.createElement('tbody');
+      block.table.rows.forEach((row) => {
+        const tr = document.createElement('tr');
+        row.forEach((cell, i) => {
+          const td = document.createElement('td');
+          td.textContent = cell;
+          td.style.cssText = 'padding:7px 8px;border-bottom:1px solid #efe9fb;line-height:1.6' + (i === 0 ? ';font-weight:700;color:#3b0263;white-space:nowrap' : '');
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+      table.appendChild(tbody);
+      box.appendChild(table);
+      if (block.note) {
+        const note = document.createElement('p');
+        note.textContent = block.note;
+        note.style.cssText = 'margin:6px 0 0;font-size:13px;color:#8a5a00;background:#fff6e0;padding:7px 10px;border-radius:8px;line-height:1.6';
+        box.appendChild(note);
+      }
+      return;
+    }
+    const list = document.createElement(block.ordered ? 'ol' : 'ul');
+    list.style.cssText = 'margin:0;padding-inline-start:22px;font-size:15px;line-height:1.85;color:#2a2340';
+    block.items.forEach((item) => {
+      const li = document.createElement('li');
+      li.textContent = item;
+      li.style.marginBottom = '3px';
+      list.appendChild(li);
+    });
+    box.appendChild(list);
+  });
+  const close = document.createElement('button');
+  close.className = 'btn btn-primary';
+  close.textContent = L('تم', 'Done');
+  close.style.cssText = 'margin-top:16px;padding:9px 18px;border-radius:10px';
+  close.addEventListener('click', () => back.remove());
+  box.appendChild(close);
+  back.addEventListener('click', (event) => { if (event.target === back) back.remove(); });
+  const onKey = (event) => {
+    if (event.key !== 'Escape') return;
+    document.removeEventListener('keydown', onKey);
+    back.remove();
+  };
+  document.addEventListener('keydown', onKey);
+  // The key listener goes with the window: without this, every guide opened leaves one behind.
+  const observer = new MutationObserver(() => {
+    if (document.body.contains(back)) return;
+    document.removeEventListener('keydown', onKey);
+    observer.disconnect();
+  });
+  observer.observe(document.body, { childList: true });
+  back.appendChild(box);
+  document.body.appendChild(back);
+}
+
+// The two buttons sit on the side of the canvas, under the tools, and open the guides.
+function guidesRail() {
+  if (document.getElementById('guides-rail')) return;
+  if (!document.body) return;
+  const rail = document.createElement('div');
+  rail.id = 'guides-rail';
+  rail.style.cssText = 'position:fixed;inset-inline-start:10px;inset-block-end:78px;z-index:45;display:flex;flex-direction:column;gap:8px';
+  [['تعليمات البراند', 'Brand guide', GUIDE_BRAND], ['تعليمات اللوجو', 'Logo guide', GUIDE_LOGO]].forEach(([ar, en, guide]) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'guide-btn';
+    b.textContent = L(ar, en);
+    b.style.cssText = 'writing-mode:horizontal-tb;padding:9px 12px;border-radius:12px;border:1px solid #cfc6e6;background:#ffffff;color:#3b0263;font:inherit;font-size:13px;font-weight:700;cursor:pointer;box-shadow:0 6px 16px rgba(59,2,99,.16)';
+    b.addEventListener('click', () => guideDialog(guide));
+    rail.appendChild(b);
+  });
+  document.body.appendChild(rail);
 }
 
 // ---------- pattern fills ----------

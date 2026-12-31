@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#12021F">
+<title>Glority Editor — مساحتك الإبداعية لتصميم بلا حدود</title>
+<meta name="description" content="منصة إبداعية متكاملة لتصميم الكتب والمذكرات والأغلفة والإعلانات والمطبوعات، بأدوات احترافية وتقنيات ذكاء اصطناعي.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<!-- اللي مسجل دخول بيدخل على الداشبورد على طول -->
+<script>try{if(localStorage.getItem('es_token'))location.replace('app')}catch(e){}</script>
+<link rel="preload" href="art.png" as="image">
+<link rel="stylesheet" href="home.css?v=1">
+</head>
+<body>
+
+<div class="bg-top" aria-hidden="true"></div>
+
+<!-- ===== الهيدر ===== -->
+<header class="site-header" data-sec="nav">
+  <div class="wrap">
+    <div class="header-bar">
+      <div class="header-cta">
+        <a class="btn btn-line btn-sm hide-sm" href="app?auth=login">تسجيل الدخول</a>
+        <a class="btn btn-gold btn-sm" href="app?auth=signup">إنشاء حساب</a>
+        <button class="burger" id="burger" aria-label="القائمة" aria-expanded="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+      </div>
+      <nav class="nav" aria-label="التنقل">
+        <a href="#top" class="on">الرئيسية</a>
+        <a href="#ai-tools">استكشف الأدوات</a>
+        <a href="#features">المميزات</a>
+        <a href="#reviews">آراء العملاء</a>
+        <a href="#contact">تواصل معنا</a>
+      </nav>
+      <a class="brand" href="#top" aria-label="Glority Editor">
+        <img id="brandLogo" src="logo.png" alt="شعار Glority Editor" width="46" height="46">
+        <span class="brand-txt"><b id="brandName">Glority</b><span id="brandSub">EDITOR</span></span>
+      </a>
+    </div>
+    <div class="mobile-menu" id="mm">
+      <a href="#top">الرئيسية</a>
+      <a href="#ai-tools">استكشف الأدوات</a>
+      <a href="#features">المميزات</a>
+      <a href="#reviews">آراء العملاء</a>
+      <a href="#contact">تواصل معنا</a>
+      <div class="row">
+        <a class="btn btn-line btn-sm" href="app?auth=login">تسجيل الدخول</a>
+        <a class="btn btn-gold btn-sm" href="app?auth=signup">إنشاء حساب</a>
+      </div>
+    </div>
+  </div>
+</header>
+
+<!-- ===== الهيرو ===== -->
+<section class="hero" id="top" data-sec="hero">
+  <div class="wrap">
+    <div class="hero-grid">
+      <div class="hero-copy" data-reveal>
+        <p class="wordmark">Glority <em>Editor</em></p>
+        <svg class="swash" viewBox="0 0 430 24" fill="none" aria-hidden="true">
+          <path d="M4 17C88 6 214 3 426 9" stroke="url(#gw)" stroke-width="7" stroke-linecap="round" opacity=".95"/>
+          <path d="M30 21C120 13 232 11 392 15" stroke="url(#gw)" stroke-width="2.4" stroke-linecap="round" opacity=".55"/>
+          <defs><linearGradient id="gw" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="430" y2="0">
+            <stop offset="0" stop-color="#ECC02C" stop-opacity="0"/><stop offset=".35" stop-color="#FFE79A"/><stop offset=".72" stop-color="#ECC02C"/><stop offset="1" stop-color="#ECC02C" stop-opacity="0"/>
+          </linearGradient></defs>
+        </svg>
+        <h1><span id="heroTitle">مساحتك الإبداعية</span><br><span class="gl" id="heroSpan">لتصميم بلا حدود</span></h1>
+        <p class="lead" id="heroLead">منصة إبداعية متكاملة لتصميم الكتب والمذكرات والأغلفة والإعلانات والمطبوعات، بأدوات احترافية وتقنيات ذكاء اصطناعي وتجربة تصميم متطورة.</p>
+        <div class="hero-actions">
+          <a class="btn btn-gold" id="heroBtn1" href="app?next=/editor">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 15c-1.5 1.5-2 5-2 5s3.5-.5 5-2a3 3 0 0 0-3-3Z"/><path d="M12 15l-3-3 6.5-6.5a2.1 2.1 0 0 1 3 3L12 15Z"/><path d="M9 12H5l2-4h3M12 15v4l4-2v-3"/></svg>
+            ابدأ التصميم الآن
+          </a>
+          <a class="btn btn-purple" id="heroBtn2" href="app?next=/editor">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5-11-6.5Z"/></svg>
+            الدخول إلى المحرر
+          </a>
+          <a class="btn btn-line" id="heroBtn3" href="app?auth=signup">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 20c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><path d="M18 8v6M15 11h6"/></svg>
+            إنشاء حساب جديد
+          </a>
+        </div>
+      </div>
+      <div class="hero-art" data-reveal>
+        <img class="art-img" id="heroArt" src="art.png" alt="مشهد ثلاثي الأبعاد لجهاز يعرض واجهة محرر Glority Editor" width="730" height="435">
+      </div>
+    </div>
+
+    <!-- ===== كروت الواجهة ===== -->
+    <div class="cards" id="features" data-sec="cards">
+      <article class="card" data-reveal>
+        <div class="card-icon"><img src="ic-offers.png" alt=""></div>
+        <h3>الخصومات والعروض</h3>
+        <p>عروض حصرية لفترة محدودة</p>
+        <button class="go" data-plans type="button">اكتشف العروض
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14 6l-6 6 6 6"/></svg>
+        </button>
+      </article>
+      <article class="card" data-reveal>
+        <div class="card-icon"><img src="ic-reviews.png" alt=""></div>
+        <h3>آراء عملائنا</h3>
+        <p>ثقتكم سر نجاحنا</p>
+        <a class="go" href="#reviews">اقرأ المزيد
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14 6l-6 6 6 6"/></svg>
+        </a>
+      </article>
+      <article class="card" data-reveal>
+        <div class="card-icon"><img src="ic-ai.png" alt=""></div>
+        <h3>أدوات التصميم بالذكاء الاصطناعي</h3>
+        <p>أفكار إبداعية في ثوان</p>
+        <a class="go" href="#ai-tools">تعرّف على الأدوات
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14 6l-6 6 6 6"/></svg>
+        </a>
+      </article>
+      <article class="card" data-reveal>
+        <div class="card-icon"><img src="ic-gallery.png" alt=""></div>
+        <h3>معرض التصميمات</h3>
+        <p>أعمالنا المميزة بين يديك</p>
+        <a class="go" href="app?next=/editor">تصفّح المعرض
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14 6l-6 6 6 6"/></svg>
+        </a>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ===== الذكاء الاصطناعي ===== -->
+<section class="ai-section" id="ai-tools" data-sec="ai" style="padding-top:26px">
+  <div class="wrap">
+    
+    <div class="ai-grid">
+      <article class="tool" data-reveal>
+        <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H11v16H5.5A1.5 1.5 0 0 1 4 18.5v-13Z"/><path d="M20 5.5A1.5 1.5 0 0 0 18.5 4H13v16h5.5A1.5 1.5 0 0 0 20 18.5v-13Z"/></svg></span>
+        <div><b>تصميم أغلفة الكتب</b><small>مكتبة الأغلفة الجاهزة جوه المحرر</small></div>
+        <span class="state">متاحة الآن</span>
+      </article>
+      <article class="tool" data-reveal>
+        <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg></span>
+        <div><b>تصميم صفحات الكتب والمذكرات</b><small>صفحات بمقاسات جاهزة وترقيم تلقائي</small></div>
+        <span class="state">متاحة الآن</span>
+      </article>
+      <article class="tool" data-reveal>
+        <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M4 18l5-4 4 3 3-2 4 3"/></svg></span>
+        <div><b>إنشاء الصور والعناصر</b><small>مكتبة صور وأشكال 3D واستيكرات</small></div>
+        <span class="state">متاحة الآن</span>
+      </article>
+      <article class="tool" data-reveal>
+        <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1Z"/><path d="M16 8a5 5 0 0 1 0 8"/><path d="M19 5a9 9 0 0 1 0 14"/></svg></span>
+        <div><b>الإعلانات والبوسترات</b><small>تصميم جديد بمقاسات السوشيال والطباعة</small></div>
+        <span class="state">متاحة الآن</span>
+      </article>
+      <article class="tool" data-reveal>
+        <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="8" r="1.6"/><circle cx="8.4" cy="14" r="1.6"/><circle cx="15.6" cy="14" r="1.6"/></svg></span>
+        <div><b>تنسيقات الألوان والخطوط</b><small>كل خطوط جوجل وتدرجات الألوان</small></div>
+        <span class="state">متاحة الآن</span>
+      </article>
+      <article class="tool" data-reveal>
+        <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 11h11M4 16h7"/><path d="M17 14l3 3-3 3"/></svg></span>
+        <div><b>تنسيق النصوص</b><small>تباعد وتشكيل وظلال وتفريغ</small></div>
+        <span class="state">متاحة الآن</span>
+      </article>
+      <article class="tool" data-reveal>
+        <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.5.4.8 1 .8 1.6v.5h5.4v-.5c0-.6.3-1.2.8-1.6A6 6 0 0 0 12 3Z"/></svg></span>
+        <div><b>أفكار وتصميمات إبداعية</b><small>اقتراح أفكار وتخطيط للصفحة</small></div>
+        <span class="state soon">قيد التفعيل</span>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ===== آراء العملاء ===== -->
+<section class="ai-section" id="reviews" data-sec="reviews" style="padding-top:44px" hidden>
+  <div class="wrap">
+    <div class="sec-head" data-reveal>
+      <span class="kicker">آراء العملاء</span>
+      <h2>ثقتكم <span>سر نجاحنا</span></h2>
+    </div>
+    <div class="rev-grid" id="revList"></div>
+  </div>
+</section>
+
+<!-- ===== شريط الانضمام ===== -->
+<div class="wrap" data-sec="subscribe">
+  <div class="cta-band" data-reveal>
+    <img src="gift.png" alt="">
+    <div class="txt">
+      <b id="subTitle">انضم الآن واستمتع بمزايا حصرية!</b>
+      <span id="subText">جرّب المحرر مجانًا، وابدأ أول تصميم في دقايق.</span>
+    </div>
+    <a class="btn btn-gold" id="subBtn" href="app?auth=signup">إنشاء حساب</a>
+  </div>
+</div>
+
+<!-- ===== الفوتر ===== -->
+<footer class="footer" id="contact" data-sec="footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="designed">
+        <small>DESIGNED BY</small>
+        <b id="footEn">Asmaa Kamal Al-Hamidi</b>
+      </div>
+      <a class="phone" id="footPhone" href="tel:01040621695">
+        <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3h2l1.5 4-2 1.5a12 12 0 0 0 5.5 5.5L15 12l4 1.5v2A2.5 2.5 0 0 1 16.5 18 14.5 14.5 0 0 1 5 6.5 2.5 2.5 0 0 1 6.5 3Z"/></svg></span>
+        <span id="footPhoneTxt">01040621695</span>
+      </a>
+      <div class="socials" id="socials">
+        <a href="https://wa.me/201040621695" target="_blank" rel="noopener" aria-label="واتساب" style="color:#8CF3BC">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm0 18a8 8 0 0 1-4.1-1.1l-.3-.2-3 .8.8-2.9-.2-.3A8 8 0 1 1 12 20Zm4.5-5.9c-.2-.1-1.4-.7-1.6-.8-.2-.1-.4-.1-.5.1l-.7.9c-.1.2-.3.2-.5.1a6.5 6.5 0 0 1-3.2-2.8c-.1-.2 0-.4.1-.5l.6-.7c.1-.2.1-.3 0-.5l-.7-1.6c-.2-.4-.4-.4-.5-.4h-.5c-.2 0-.5.1-.7.3-.7.7-.9 1.6-.6 2.6.5 1.7 2.6 4.3 4.7 5.1 1.5.6 2.3.5 3-.1.4-.4.7-.9.7-1.3v-.3c0-.1-.1-.2-.2-.3Z"/></svg>
+        </a>
+        <a href="control" aria-label="لوحة الكنترول">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13v-1a8 8 0 0 1 16 0v1"/><rect x="2.5" y="13" width="4" height="6" rx="1.6"/><rect x="17.5" y="13" width="4" height="6" rx="1.6"/><path d="M19.5 19v.5a2.5 2.5 0 0 1-2.5 2.5h-3"/></svg>
+        </a>
+        <a href="tel:01040621695" aria-label="اتصال">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3h2l1.5 4-2 1.5a12 12 0 0 0 5.5 5.5L15 12l4 1.5v2A2.5 2.5 0 0 1 16.5 18 14.5 14.5 0 0 1 5 6.5 2.5 2.5 0 0 1 6.5 3Z"/></svg>
+        </a>
+      </div>
+    </div>
+    <div class="copy">© <span id="yr">2026</span> <span id="copyName">Glority Editor</span> — كل الحقوق محفوظة.</div>
+  </div>
+</footer>
+
+<!-- ===== شريط التواصل الجانبي ===== -->
+<aside class="rail" aria-label="تواصل سريع" data-sec="rail">
+  <a class="wa" id="railWa" href="https://wa.me/201040621695" target="_blank" rel="noopener" data-tip="واتساب" aria-label="واتساب">
+    <svg viewBox="0 0 24 24" fill="#fff"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm0 18a8 8 0 0 1-4.1-1.1l-.3-.2-3 .8.8-2.9-.2-.3A8 8 0 1 1 12 20Zm4.5-5.9c-.2-.1-1.4-.7-1.6-.8-.2-.1-.4-.1-.5.1l-.7.9c-.1.2-.3.2-.5.1a6.5 6.5 0 0 1-3.2-2.8c-.1-.2 0-.4.1-.5l.6-.7c.1-.2.1-.3 0-.5l-.7-1.6c-.2-.4-.4-.4-.5-.4h-.5c-.2 0-.5.1-.7.3-.7.7-.9 1.6-.6 2.6.5 1.7 2.6 4.3 4.7 5.1 1.5.6 2.3.5 3-.1.4-.4.7-.9.7-1.3v-.3c0-.1-.1-.2-.2-.3Z"/></svg>
+  </a>
+  <a class="ctl" href="control" data-tip="الكنترول" aria-label="الكنترول">
+    <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13v-1a8 8 0 0 1 16 0v1"/><rect x="2.5" y="13" width="4" height="6" rx="1.6"/><rect x="17.5" y="13" width="4" height="6" rx="1.6"/><path d="M19.5 19v.5a2.5 2.5 0 0 1-2.5 2.5h-3"/></svg>
+  </a>
+  <a class="mail" id="railCall" href="tel:01040621695" data-tip="اتصال" aria-label="اتصال">
+    <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3h2l1.5 4-2 1.5a12 12 0 0 0 5.5 5.5L15 12l4 1.5v2A2.5 2.5 0 0 1 16.5 18 14.5 14.5 0 0 1 5 6.5 2.5 2.5 0 0 1 6.5 3Z"/></svg>
+  </a>
+</aside>
+
+<!-- ===== نافذة العروض ===== -->
+<div class="modal" id="plansModal" role="dialog" aria-modal="true" aria-labelledby="plansTitle">
+  <div class="modal-card">
+    <button class="modal-close" id="plansClose" aria-label="إغلاق">✕</button>
+    <h3 id="plansTitle">الخصومات والعروض</h3>
+    <p class="sub" id="plansSub">باقات الاشتراك الحالية — نفس الباقات اللي في الموقع.</p>
+    <div id="plansList"><p class="sub" style="margin:0">بيتم تحميل الباقات...</p></div>
+    <div style="margin-top:14px;display:flex;gap:9px;flex-wrap:wrap">
+      <a class="btn btn-gold btn-sm" id="plansWa" href="https://wa.me/201040621695" target="_blank" rel="noopener">اطلب الاشتراك على واتساب</a>
+      <a class="btn btn-line btn-sm" href="app?next=/editor">فتح المحرر</a>
+    </div>
+  </div>
+</div>
+
+
+<script src="home.js?v=1" defer></script>
+</body>
+</html>
